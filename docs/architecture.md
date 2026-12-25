@@ -16,7 +16,7 @@ keyra (crates/keyra-app) ────► keyra-windows
 
 1. App tạo Menu từ danh sách tên lệnh hợp lệ. Quit luôn ở cuối.
 2. Popup đăng ký RegisterHotKey với MOD_NOREPEAT. GetMessageW chờ sự kiện thay vì liên tục kiểm tra bàn phím.
-3. WM_HOTKEY mở TrackPopupMenu. ID 0 nghĩa là hủy. Chỉ thử trả focus khi Keyra vẫn đang giữ foreground để tránh giành focus từ cửa sổ khác.
+3. WM_HOTKEY bật/tắt cửa sổ launcher.rs. Ô EDIT nhận văn bản qua TranslateMessage. search.rs dùng luồng COM riêng để lấy AppsFolder. Lọc trong RAM theo tên ứng dụng và danh sách tệp do người dùng chọn, lưu riêng trong LocalAppData. app_window.rs tìm cửa sổ theo đường dẫn thực thi hoặc AppUserModelID trước khi gọi ShellExecuteW. Biểu tượng K mở TrackPopupMenu.
 4. Lệnh được ánh xạ sang chương trình trong Windows. Quit kết thúc vòng lặp; Drop giải phóng menu, hotkey và cửa sổ.
 
 ## Mở rộng theo tính năng
@@ -24,7 +24,8 @@ keyra (crates/keyra-app) ────► keyra-windows
 - Thêm lệnh: cập nhật Command, nhãn, tên cấu hình và nhánh thực thi Windows; thêm test thứ tự và hủy. Không thực thi chuỗi shell lấy từ TOML.
 - Hyper Key: `keyra-core/src/hyper.rs` phân loại tap, hold và chord theo thời gian sự kiện. `keyboard.rs` chỉ cài WH_KEYBOARD_LL khi bật, bỏ qua input mô phỏng, không lưu văn bản. Mỗi lần điều hướng gửi đủ cặp down/up. Session giữ hook và phím tắt tắt nhanh; nếu không đăng ký được phím tắt thì hook tự hủy.
 - Khay hệ thống: `tray.rs` nhận callback Shell và TaskbarCreated trên cửa sổ ẩn, chuyển yêu cầu về vòng lặp chính. Khi thoát, session giải phóng icon và hook trước khi hủy cửa sổ.
-- Bố cục mặc định chỉ gán WASD, ↑/↓ và F. Mouse mở từ menu. Tùy chọn extended_shortcuts khôi phục các phím phụ.
+- Bố cục mặc định gán WASD, ↑/↓, F và V. Mouse mở từ menu. Tùy chọn extended_shortcuts khôi phục các phím phụ.
+- Caps + V: text.rs tìm các vùng chữ đang hiển thị, loại ô mật khẩu và dùng TextPattern trong luồng COM riêng. Chỉ lấy chữ khi người dùng chọn nhãn, không đưa nội dung vào bộ nhớ đệm của Caps + F. Trước khi ghi CF_UNICODETEXT, kiểm tra lại vùng chọn và cửa sổ phía trước. Esc đóng kênh nhận kết quả.
 - Hint: một worker COM MTA xử lý cả quét trước khi bảng hướng dẫn hiện và Caps + F. Worker giữ tối đa một bộ nhãn để dùng lại trong 1,5 giây theo HWND, PID, kích thước, vị trí, màn hình và phiên bản giao diện. Phím điều hướng, cuộn và sự kiện Windows về đổi cửa sổ hoặc bố cục làm mất hiệu lực bộ nhãn. Từng phiên có channel riêng và thông báo READY. Timer 100 ms dùng cho trạng thái chờ, kiểm tra cửa sổ và dự phòng. Khi chọn, worker kiểm tra lại vị trí, trạng thái và cửa sổ dưới điểm đích trước khi đặt focus hoặc click. Không đọc nội dung ô nhập.
 - Mouse và scroll: pacing.rs chỉ bật bộ hẹn giờ độ phân giải cao khi đang di chuyển (8 ms) hoặc cuộn (16 ms). Vòng lặp chờ đồng thời timer và thông điệp Windows; khi nghỉ quay lại GetMessageW. Tốc độ dựa trên thời gian thực, giới hạn phần bù khi máy bận và giữ phần lẻ giữa các bước.
 - Smart Scroll: scroll.rs lưu vùng ghim theo HWND và PID trong RAM. Worker COM MTA nhận delta qua hàng đợi có giới hạn, ưu tiên thanh cuộn Win32 trực tiếp, nếu cần thì tìm ScrollPattern qua UI Automation. Chọn theo ghim, focus rồi kích thước và vị trí vùng. Điều khiển native nhận WM_MOUSEWHEEL, vùng ảo dùng ScrollPattern. Khi đổi cửa sổ, không chuyển phần còn lại của lượt cuộn sang cửa sổ mới.

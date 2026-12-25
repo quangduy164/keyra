@@ -163,6 +163,35 @@ impl Drop for Scanner {
     }
 }
 
+#[derive(Default)]
+struct Pending {
+    keys: String,
+    since: Option<(Instant, usize)>,
+}
+
+impl Pending {
+    fn push(&mut self, key: char) {
+        self.since
+            .get_or_insert_with(|| (Instant::now(), REVISION.load(Ordering::Relaxed)));
+        if self.keys.len() < 3 {
+            self.keys.push(key);
+        }
+    }
+
+    fn take(&mut self) -> String {
+        let pending = std::mem::take(self);
+        if pending.keys.len() <= 2
+            && pending.since.is_some_and(|(at, rev)| {
+                at.elapsed() < Duration::from_millis(500) && rev == REVISION.load(Ordering::Relaxed)
+            })
+        {
+            pending.keys
+        } else {
+            String::new()
+        }
+    }
+}
+
 pub struct Hints {
     owner: HWND,
     target: HWND,
@@ -173,6 +202,7 @@ pub struct Hints {
     badges: Vec<(i32, i32, String, Option<Area>)>,
     pinned: Option<Area>,
     prefix: String,
+    pending: Pending,
     deadline: Instant,
     empty: bool,
     show_loading_at: Option<Instant>,
@@ -204,6 +234,7 @@ impl Hints {
             badges: vec![],
             pinned: router.pin(target as usize),
             prefix: String::new(),
+            pending: Pending::default(),
             deadline: Instant::now() + Duration::from_secs(4),
             empty: false,
             show_loading_at: Some(Instant::now() + Duration::from_millis(90)),
@@ -226,7 +257,7 @@ impl Hints {
         }
     }
 
-    pub fn poll(&mut self, scanner: &mut Scanner) -> bool {
+    pub fn poll(&mut self, scanner: &mut Scanner, router: &mut Router) -> bool {
         if !self.valid() {
             return false;
         }
@@ -292,7 +323,8 @@ impl Hints {
                     .unwrap_or((x, y));
                 self.badges.push((x, y, code, area));
             }
-            self.redraw();
+            self.prefix = self.pending.take();
+            return self.resolve(router);
         }
         true
     }
@@ -321,23 +353,35 @@ impl Hints {
         if vk == VK_ESCAPE || !self.valid() {
             return false;
         }
+        if self.badges.is_empty() {
+            if vk == VK_BACK {
+                self.pending = Pending::default();
+            } else if (VK_A..=VK_Z).contains(&vk) {
+                self.pending.push(vk as u8 as char);
+            }
+            return true;
+        }
         if vk == VK_BACK {
             self.prefix.clear();
-        } else if (VK_A..=VK_Z).contains(&vk) && !self.badges.is_empty() {
+        } else if (VK_A..=VK_Z).contains(&vk) {
             self.prefix.push(vk as u8 as char);
-            if let Some(i) = self.badges.iter().position(|b| b.2 == self.prefix) {
-                if let Some(area) = self.badges[i].3 {
-                    router.toggle(self.target as usize, area);
-                } else {
-                    let _ = self.select.send(i);
-                }
-                return false;
-            }
-            if !self.badges.iter().any(|b| b.2.starts_with(&self.prefix)) {
-                self.prefix.clear();
-            }
         } else {
             return true;
+        }
+        self.resolve(router)
+    }
+
+    fn resolve(&mut self, router: &mut Router) -> bool {
+        if let Some(i) = self.badges.iter().position(|b| b.2 == self.prefix) {
+            if let Some(area) = self.badges[i].3 {
+                router.toggle(self.target as usize, area);
+            } else {
+                let _ = self.select.send(i);
+            }
+            return false;
+        }
+        if !self.badges.iter().any(|b| b.2.starts_with(&self.prefix)) {
+            self.prefix.clear();
         }
         self.redraw();
         true
@@ -351,4 +395,19 @@ impl Drop for Hints {
             KillTimer(self.owner, TIMER);
         }
     }
+}
+
+#[test]
+fn early_hint_keys_expire_with_the_view() {
+    let mut pending = Pending::default();
+    pending.push('A');
+    pending.push('S');
+    assert_eq!(pending.take(), "AS");
+    assert!(pending.take().is_empty());
+    pending.push('A');
+    invalidate();
+    assert!(pending.take().is_empty());
+    pending.push('S');
+    pending.since.as_mut().unwrap().0 -= Duration::from_secs(1);
+    assert!(pending.take().is_empty());
 }

@@ -23,7 +23,7 @@ unsafe extern "system" fn callback(
 ) -> isize {
     // SAFETY: forward to the app's outer loop, never nest a popup in a callback.
     unsafe {
-        // Quit is always last. Accept Q alongside the standard numeric mnemonic.
+        // Quit is always last. Keep Q available without a numeric prefix.
         if msg == WM_MENUCHAR && matches!(w & 0xffff, 0x51 | 0x71) {
             let count = GetMenuItemCount(l as HMENU);
             if count > 0 {

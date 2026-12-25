@@ -1,4 +1,8 @@
 //! Discover targets on a COM worker. Only IDs and geometry cross threads.
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     collections::HashMap,
     sync::mpsc::{self, SyncSender},
@@ -402,7 +406,9 @@ fn discover(api: &IUIAutomation, window: usize, root: RECT, pin: Option<Area>) -
 }
 
 impl Route {
-    fn send(&mut self, window: usize, mut delta: i32) {
+    fn send(&mut self, pulse: &Pulse) {
+        let window = pulse.window;
+        let mut delta = pulse.delta;
         let r = self.root;
         let mut x = r.left.midpoint(r.right);
         let mut y = r.top.midpoint(r.bottom);
@@ -434,7 +440,7 @@ impl Route {
                     };
                     let step = self.remainder.signum() * 120;
                     while self.remainder.abs() >= 120 {
-                        if GetForegroundWindow() != window as _ {
+                        if pulse.cancelled() || GetForegroundWindow() != window as _ {
                             return;
                         }
                         if pattern.Scroll(ScrollAmount_NoAmount, amount).is_err() {
@@ -457,7 +463,7 @@ impl Route {
                     dest = window as _;
                 }
             }
-            if GetForegroundWindow() != window as _ {
+            if pulse.cancelled() || GetForegroundWindow() != window as _ {
                 return;
             }
             let xy = ((y as u16 as isize) << 16) | x as u16 as isize;
@@ -466,7 +472,15 @@ impl Route {
     }
 }
 
+impl Pulse {
+    // Keep the initial notch even for a very short tap. Only queued repeats expire.
+    fn cancelled(&self) -> bool {
+        !self.start && self.stopped.load(Ordering::Acquire)
+    }
+}
+
 struct Pulse {
+    stopped: Arc<AtomicBool>,
     window: usize,
     pin: Option<Area>,
     delta: i32,
@@ -495,7 +509,8 @@ fn worker(rx: mpsc::Receiver<Pulse>) {
                     Err(_) => break,
                 };
                 let window = pulse.window;
-                if pulse.time.elapsed() > Duration::from_millis(350)
+                if pulse.cancelled()
+                    || pulse.time.elapsed() > Duration::from_millis(350)
                     || GetForegroundWindow() != window as _
                 {
                     continue;
@@ -541,7 +556,7 @@ fn worker(rx: mpsc::Receiver<Pulse>) {
                     if pulse.start {
                         route.remainder = 0;
                     }
-                    route.send(window, pulse.delta);
+                    route.send(&pulse);
                 }
             }
         }
@@ -554,6 +569,7 @@ pub struct Router {
     pins: HashMap<(usize, u32), Area>,
     tx: Option<SyncSender<Pulse>>,
     gesture: usize,
+    stopped: Arc<AtomicBool>,
 }
 fn identity(window: usize) -> (usize, u32) {
     let mut pid = 0;
@@ -584,13 +600,19 @@ impl Router {
             self.queue(window, 0, true);
         }
     }
+    pub fn stop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+        self.gesture = 0;
+    }
     pub fn dispatch(&mut self, delta: i32, start: bool) {
         let window = unsafe { GetForegroundWindow() } as usize;
         if start {
+            self.stop();
+            self.stopped = Arc::default();
             self.gesture = window;
         }
         if window == 0 || window != self.gesture {
-            self.gesture = 0;
+            self.stop();
             return;
         }
         self.queue(window, delta, start);
@@ -608,6 +630,7 @@ impl Router {
             self.tx = Some(tx);
         }
         let pulse = Pulse {
+            stopped: self.stopped.clone(),
             window,
             pin: self.pin(window),
             delta,
@@ -623,6 +646,20 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn releasing_scroll_cancels_backlog_but_keeps_tap() {
+        let (tx, rx) = mpsc::sync_channel(3);
+        let mut router = Router {
+            tx: Some(tx),
+            ..Default::default()
+        };
+        router.queue(0, 120, true);
+        router.queue(0, 15, false);
+        router.stop();
+        assert!(!rx.recv().unwrap().cancelled());
+        assert!(rx.recv().unwrap().cancelled());
+    }
+
     #[test]
     #[ignore = "read-only benchmark; set KEYRA_BENCH_HWND to a visible window handle"]
     fn bench_scroll_lookup() {

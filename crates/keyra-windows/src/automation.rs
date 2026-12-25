@@ -41,18 +41,37 @@ fn bench_hint_scan() {
     };
     let (tx, jobs) = mpsc::channel();
     let worker = std::thread::spawn(move || run(jobs));
-    for revision in [0, 0, 1, 1, 2, 2] {
+    let mut samples = [[0.; 11]; 3];
+    let mut counts = std::collections::BTreeSet::new();
+    let mut reference = Vec::new();
+    let mut identical = 0;
+    for i in 0..36 {
+        let revision = (i / 3) * 2 + usize::from(i % 3 != 0);
+        let view = View {
+            window,
+            pid: 0,
+            bounds: r,
+            screen,
+            revision,
+        };
+        if i % 3 < 2 {
+            // Simulate Caps held for 100 ms, independent of foreground focus.
+            let lead = 100u64.saturating_sub(crate::controls::PREFETCH_MS.into());
+            if i % 3 == 1 && lead > 0 {
+                tx.send(Job {
+                    view,
+                    owner: 0,
+                    reply: None,
+                })
+                .unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(lead));
+        }
         let (send, results) = mpsc::channel();
         let (select, selection) = mpsc::channel();
         let start = Instant::now();
         tx.send(Job {
-            view: View {
-                window,
-                pid: 0,
-                bounds: r,
-                screen,
-                revision,
-            },
+            view,
             owner: 0,
             reply: Some((send, selection)),
         })
@@ -61,10 +80,20 @@ fn bench_hint_scan() {
         let elapsed = start.elapsed();
         drop(select);
         let panes = points.iter().filter(|(_, area)| area.is_some()).count();
-        println!(
-            "{elapsed:?}, {} clicks, {panes} panes",
-            points.len() - panes
-        );
+        counts.insert((points.len() - panes, panes));
+        if i % 3 == 0 {
+            reference = points;
+        } else if i % 3 == 1 && reference == points {
+            identical += 1;
+        }
+        if i >= 3 {
+            samples[i % 3][i / 3 - 1] = elapsed.as_secs_f64() * 1000.;
+        }
+    }
+    println!("(clicks, panes)={counts:?} identical pairs={identical}/12");
+    for (kind, mut times) in ["no prefetch", "100ms", "cache"].into_iter().zip(samples) {
+        times.sort_by(f64::total_cmp);
+        println!("{kind} median {:.3} ms max {:.3} ms", times[5], times[10]);
     }
     drop(tx);
     worker.join().unwrap();
@@ -170,6 +199,8 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         ..
     } = view;
     unsafe {
+        #[cfg(test)]
+        let begin = std::time::Instant::now();
         let root = api.ElementFromHandle(HWND(window as _))?;
         let mut areas = Vec::new();
         let mut panes = scroll::native_panes(window, bounds);
@@ -183,7 +214,11 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         let visible = api.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?;
         let enabled = api.CreatePropertyCondition(UIA_IsEnabledPropertyId, &true.into())?;
         let filter = api.CreateAndCondition(&visible, &enabled)?;
+        #[cfg(test)]
+        let setup = begin.elapsed();
         let all = root.FindAllBuildCache(TreeScope_Subtree, &filter, &cache)?;
+        #[cfg(test)]
+        let fetch = begin.elapsed() - setup;
         let mut targets = Vec::new();
         let mut occupied = std::collections::HashSet::new();
         for i in 0..all.Length()?.min(10000) {
@@ -254,6 +289,13 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         areas.truncate(LIMIT);
         let offset = areas.len();
         areas.extend(targets.iter().take(LIMIT - offset).map(|t| (t.point, None)));
+        #[cfg(test)]
+        if view.revision < 3 {
+            println!(
+                "setup {setup:?} fetch {fetch:?} rank {:?}",
+                begin.elapsed() - setup - fetch
+            );
+        }
         Ok(Snapshot {
             points: areas,
             targets,

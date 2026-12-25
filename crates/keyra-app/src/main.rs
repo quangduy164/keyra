@@ -63,7 +63,7 @@ mod tests {
         let (_, menu, hyper, extended) = parse(DEFAULTS).unwrap();
         assert!(!extended);
         assert!(!hyper);
-        assert!(menu.items().len() > 1);
+        assert_eq!(menu.items(), &[keyra_core::Command::Quit]);
     }
 
     #[test]

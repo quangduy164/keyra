@@ -10,6 +10,7 @@ pub enum Direction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     HintKey,
+    TextKey,
     MouseKey,
     Shortcut,
     Caps,
@@ -20,6 +21,7 @@ pub enum Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     OpenHints,
+    OpenText,
     OpenMouse,
     Shortcut,
     Pass,
@@ -61,6 +63,9 @@ impl Hyper {
             self.chord = true;
             if key == Key::HintKey {
                 return Action::OpenHints;
+            }
+            if key == Key::TextKey {
+                return Action::OpenText;
             }
             if key == Key::MouseKey {
                 return Action::OpenMouse;

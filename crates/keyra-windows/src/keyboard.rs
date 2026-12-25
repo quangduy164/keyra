@@ -27,6 +27,7 @@ pub fn extended() -> bool {
 
 pub const MODE_EVENT: u32 = WM_APP + 5;
 pub const START_HINTS: u16 = 257;
+pub const START_TEXT: u16 = 258;
 pub const START_MOUSE: u16 = 259;
 pub const CONTROL_EVENT: u32 = WM_APP + 6;
 pub const ARM: u16 = 300;
@@ -44,7 +45,10 @@ pub fn mode(current: Option<u16>) {
     // Choosing a hint should not end the physical Caps hold.
     if !matches!(
         (previous, current),
-        (None | Some(START_HINTS), Some(START_HINTS)) | (Some(START_HINTS), None)
+        (
+            None | Some(START_HINTS | START_TEXT),
+            Some(START_HINTS | START_TEXT)
+        ) | (Some(START_HINTS | START_TEXT), None)
     ) {
         STATE.with(|s| *s.borrow_mut() = Hyper::default());
     }
@@ -116,7 +120,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
             }
             if let Some(current) = MODE.get() {
                 match vk {
-                    VK_CAPITAL if current == START_HINTS => {
+                    VK_CAPITAL if matches!(current, START_HINTS | START_TEXT) => {
                         if !down {
                             STATE.with(|s| s.borrow_mut().event(Key::Caps, false, event.time));
                         }
@@ -144,8 +148,10 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                             ) {
                                 control(vk, true);
                             }
-                        } else if current == START_HINTS
-                            && ((VK_A..=VK_Z).contains(&vk) || matches!(vk, VK_BACK | VK_ESCAPE))
+                        } else if current == START_TEXT
+                            || current == START_HINTS
+                                && ((VK_A..=VK_Z).contains(&vk)
+                                    || matches!(vk, VK_BACK | VK_ESCAPE))
                         {
                             post(vk);
                         }
@@ -174,7 +180,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                     control(vk, true);
                     return 1;
                 }
-                Action::OpenHints | Action::OpenMouse => {
+                Action::OpenHints | Action::OpenMouse | Action::OpenText => {
                     HELD.with(|s| {
                         let mut keys = s.borrow_mut();
                         keys[vk as usize] = true;
@@ -182,7 +188,11 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                             keys[VK_CAPITAL as usize] = true;
                         }
                     });
-                    let start = if vk == VK_F { START_HINTS } else { START_MOUSE };
+                    let start = match vk {
+                        VK_F => START_HINTS,
+                        VK_V => START_TEXT,
+                        _ => START_MOUSE,
+                    };
                     mode(Some(start));
                     post(start);
                     return 1;
@@ -211,6 +221,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
 fn binding(vk: u16, extra: bool) -> Key {
     match vk {
         VK_F => Key::HintKey,
+        VK_V => Key::TextKey,
         VK_M if extra => Key::MouseKey,
         VK_UP | VK_DOWN => Key::Shortcut,
         VK_R | VK_T | VK_Z | VK_X if extra => Key::Shortcut,
@@ -262,6 +273,17 @@ fn hold_caps_through_help_and_hint_selection() {
 }
 
 #[test]
+fn text_mode_requires_caps_and_leaves_paste_alone() {
+    let mut h = Hyper::default();
+    let v = binding(VK_V, false);
+    assert_eq!(h.event(v, true, 0), Action::Pass);
+    h.event(v, false, 1);
+    h.event(Key::Caps, true, 2);
+    assert_eq!(h.event(v, true, 750), Action::OpenText);
+    assert_eq!(h.event(Key::Caps, false, 800), Action::Consume);
+}
+
+#[test]
 fn compact_layout_passes_unbound_letters_and_keeps_hint_selection() {
     let mut h = Hyper::default();
     for vk in [VK_UP, VK_DOWN] {
@@ -273,7 +295,7 @@ fn compact_layout_passes_unbound_letters_and_keeps_hint_selection() {
         assert_eq!(h.event(binding(vk, false), true, 1), Action::Shortcut);
     }
     for vk in VK_A..=VK_Z {
-        if !b"WASDF".contains(&(vk as u8)) {
+        if !b"WASDFV".contains(&(vk as u8)) {
             assert_eq!(h.event(binding(vk, false), true, 10), Action::Pass);
             assert_eq!(h.event(binding(vk, false), false, 11), Action::Pass);
         }

@@ -81,7 +81,7 @@ impl Overlay {
                 } else if crate::keyboard::extended() {
                     326
                 } else {
-                    218
+                    256
                 } * dpi
                     / 96;
                 region = Region {
@@ -236,7 +236,7 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
         } else if crate::keyboard::extended() {
             (520, 326)
         } else {
-            (520, 218)
+            (520, 256)
         };
         fill(rect(0, 0, width, height), 0x00221b19);
         fill(rect(0, 0, 4, height), VIOLET);
@@ -259,6 +259,7 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
                 ("W A S D", "Phím mũi tên ↑  ←  ↓  →"),
                 ("↑ / ↓", "Cuộn lên / xuống"),
                 ("F", "Hiện nhãn · Vàng: click · Tím: ghim vùng cuộn"),
+                ("V", "Chọn văn bản · Enter để sao chép"),
             ]
             .iter()
             .enumerate()
@@ -269,8 +270,8 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
                 text(label, rect(118, y, 360, 30), WHITE, DT_LEFT);
             }
             text(
-                "Thả Caps để đóng   ·   Điều khiển chuột: Alt + Space → M",
-                rect(24, 168, 472, 42),
+                "Alt + Space: tìm kiếm   ·   Menu chuột: biểu tượng K",
+                rect(24, 206, 472, 42),
                 accent,
                 DT_LEFT,
             );
@@ -291,6 +292,7 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
                 ("Z / X", "Lùi / tiến trang"),
                 ("F", "Chọn theo nhãn"),
                 ("M", "Điều khiển chuột"),
+                ("V", "Chọn văn bản"),
             ]
             .iter()
             .enumerate()
@@ -371,7 +373,7 @@ unsafe extern "system" fn paint(
                     let width = if *scroll {
                         46
                     } else if text.len() > 2 {
-                        280
+                        540.min(region.width)
                     } else {
                         30
                     };
@@ -383,7 +385,7 @@ unsafe extern "system" fn paint(
                         wide(text).as_ptr(),
                         -1,
                         &mut badge,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                     );
                 }
             });

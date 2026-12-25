@@ -9,6 +9,8 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+const PREFETCH: usize = 82;
+pub const PREFETCH_MS: u32 = 25;
 pub const HELP: usize = 81;
 
 struct Scroll {
@@ -45,6 +47,7 @@ pub struct Controls {
     owner: HWND,
     help: Option<Overlay>,
     armed: bool,
+    recent_hint: Option<Instant>,
     wheel: Option<Scroll>,
     pub clock: FrameClock,
     mouse: Option<Mouse>,
@@ -59,6 +62,7 @@ impl Controls {
             clock: FrameClock::new(),
             help: None,
             armed: false,
+            recent_hint: None,
             wheel: None,
             mouse: None,
         }
@@ -74,18 +78,24 @@ impl Controls {
         }
     }
     fn hide(&mut self) {
+        self.timer(PREFETCH, 0);
         self.timer(HELP, 0);
         self.armed = false;
         self.help = None;
     }
     fn stop_wheel(&mut self) {
         self.clock.set(0);
+        self.router.stop();
         self.wheel = None;
     }
     pub fn reset(&mut self) {
         self.hide();
         self.stop_wheel();
         self.mouse = None;
+    }
+    pub fn hints_requested(&mut self) {
+        self.reset();
+        self.recent_hint = Some(Instant::now());
     }
     pub fn mouse(&mut self) -> bool {
         self.reset();
@@ -94,7 +104,12 @@ impl Controls {
     }
     pub fn tick(&mut self, id: usize) {
         match id {
+            PREFETCH if self.armed => {
+                self.timer(PREFETCH, 0);
+                self.scanner.prepare();
+            }
             HELP if self.armed => {
+                self.timer(PREFETCH, 0);
                 self.timer(HELP, 0);
                 self.armed = false;
                 self.router.prepare();
@@ -126,6 +141,14 @@ impl Controls {
         match (vk, down) {
             (ARM, true) => {
                 self.armed = true;
+                // Speculate only after a recent hint, never during a navigation streak.
+                if self
+                    .recent_hint
+                    .take()
+                    .is_some_and(|at| at.elapsed().as_secs() < 30)
+                {
+                    self.timer(PREFETCH, PREFETCH_MS);
+                }
                 self.timer(HELP, 600);
             }
             (DISMISS, _) => self.hide(),
