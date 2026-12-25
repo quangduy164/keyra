@@ -1,11 +1,11 @@
 //! Discover targets on a COM worker. Only IDs and geometry cross threads.
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicI32, Ordering},
 };
 use std::{
     collections::HashMap,
-    sync::mpsc::{self, SyncSender},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use windows::Win32::{Foundation::RECT, System::Com::*, UI::Accessibility::*};
@@ -473,6 +473,11 @@ impl Route {
 }
 
 impl Pulse {
+    fn drain(&mut self) {
+        if !self.start {
+            self.delta = self.pending.swap(0, Ordering::AcqRel);
+        }
+    }
     // Keep the initial notch even for a very short tap. Only queued repeats expire.
     fn cancelled(&self) -> bool {
         !self.start && self.stopped.load(Ordering::Acquire)
@@ -480,6 +485,7 @@ impl Pulse {
 }
 
 struct Pulse {
+    pending: Arc<AtomicI32>,
     stopped: Arc<AtomicBool>,
     window: usize,
     pin: Option<Area>,
@@ -499,7 +505,7 @@ fn worker(rx: mpsc::Receiver<Pulse>) {
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
             let mut current: Option<(usize, Route)> = None;
             loop {
-                let pulse = match rx.recv_timeout(Duration::from_secs(2)) {
+                let mut pulse = match rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(pulse) => pulse,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         current = None;
@@ -508,6 +514,7 @@ fn worker(rx: mpsc::Receiver<Pulse>) {
                     }
                     Err(_) => break,
                 };
+                pulse.drain();
                 let window = pulse.window;
                 if pulse.cancelled()
                     || pulse.time.elapsed() > Duration::from_millis(350)
@@ -567,7 +574,8 @@ fn worker(rx: mpsc::Receiver<Pulse>) {
 #[derive(Default)]
 pub struct Router {
     pins: HashMap<(usize, u32), Area>,
-    tx: Option<SyncSender<Pulse>>,
+    tx: Option<mpsc::Sender<Pulse>>,
+    pending: Arc<AtomicI32>,
     gesture: usize,
     stopped: Arc<AtomicBool>,
 }
@@ -609,6 +617,7 @@ impl Router {
         if start {
             self.stop();
             self.stopped = Arc::default();
+            self.pending = Arc::default();
             self.gesture = window;
         }
         if window == 0 || window != self.gesture {
@@ -619,7 +628,7 @@ impl Router {
     }
     fn queue(&mut self, window: usize, delta: i32, start: bool) {
         if self.tx.is_none() {
-            let (tx, rx) = mpsc::sync_channel(8);
+            let (tx, rx) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("keyra-scroll".into())
                 .spawn(move || worker(rx))
@@ -629,7 +638,13 @@ impl Router {
             }
             self.tx = Some(tx);
         }
+        // One queued wake per held gesture. Repeats have a fixed direction;
+        // a fresh tap gets its own counter and is never merged with a repeat.
+        if !start && self.pending.fetch_add(delta, Ordering::AcqRel) != 0 {
+            return;
+        }
         let pulse = Pulse {
+            pending: self.pending.clone(),
             stopped: self.stopped.clone(),
             window,
             pin: self.pin(window),
@@ -637,8 +652,11 @@ impl Router {
             start,
             time: Instant::now(),
         };
-        if let Some(tx) = &self.tx {
-            let _ = tx.try_send(pulse);
+        if let Some(tx) = &self.tx
+            && tx.send(pulse).is_err()
+        {
+            self.tx = None;
+            self.pending.store(0, Ordering::Release);
         }
     }
 }
@@ -647,8 +665,29 @@ impl Router {
 mod tests {
     use super::*;
     #[test]
+    fn backlog_coalesces_without_losing_units_or_the_next_tap() {
+        let (tx, rx) = mpsc::channel();
+        let mut router = Router {
+            tx: Some(tx),
+            ..Default::default()
+        };
+        for _ in 0..32 {
+            router.queue(0, -15, false);
+        }
+        let mut pulse = rx.try_recv().unwrap();
+        pulse.drain();
+        assert_eq!(pulse.delta, -480);
+        assert!(rx.try_recv().is_err());
+        router.queue(0, -30, false);
+        router.stop();
+        router.queue(0, 120, true);
+        assert!(rx.try_recv().unwrap().cancelled());
+        assert_eq!(rx.try_recv().unwrap().delta, 120);
+    }
+
+    #[test]
     fn releasing_scroll_cancels_backlog_but_keeps_tap() {
-        let (tx, rx) = mpsc::sync_channel(3);
+        let (tx, rx) = mpsc::channel();
         let mut router = Router {
             tx: Some(tx),
             ..Default::default()

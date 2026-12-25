@@ -11,11 +11,27 @@ use windows_sys::Win32::{
 };
 
 thread_local! {
+    static ENABLED: Cell<bool> = const { Cell::new(false) };
+    static OFF_CAPS: Cell<bool> = const { Cell::new(false) };
     static EXTENDED: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<Hyper> = RefCell::default();
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
+    static SPACE_HELD: Cell<bool> = const { Cell::new(false) };
+    static RELAY: Cell<u16> = const { Cell::new(0) };
     static MODE: Cell<Option<u16>> = const { Cell::new(None) };
     static HELD: RefCell<[bool;256]> = const { RefCell::new([false;256]) };
+}
+
+pub fn enabled() -> bool {
+    ENABLED.get()
+}
+
+pub fn set_enabled(value: bool) {
+    ENABLED.set(value);
+    OFF_CAPS.set(false);
+    MODE.set(None);
+    STATE.with_borrow_mut(|state| *state = Hyper::default());
+    // HELD must survive the switch: repeats and releases still belong to us.
 }
 
 pub fn configure(extended: bool) {
@@ -25,6 +41,7 @@ pub fn extended() -> bool {
     EXTENDED.get()
 }
 
+pub const TOGGLE_HYPER: u32 = WM_APP + 4;
 pub const MODE_EVENT: u32 = WM_APP + 5;
 pub const START_HINTS: u16 = 257;
 pub const START_TEXT: u16 = 258;
@@ -64,15 +81,25 @@ fn post(key: u16) {
 pub struct Hook(HHOOK);
 
 impl Hook {
+    pub fn launcher(key: u16) -> Result<Self, String> {
+        RELAY.set(key);
+        SPACE_HELD.set(false);
+        Self::attach(Some(win_space))
+    }
+
     pub fn install(owner: HWND) -> Result<Self, String> {
         OWNER.set(owner);
         HELD.with(|s| s.borrow_mut().fill(false));
-        STATE.with(|s| *s.borrow_mut() = Hyper::default());
+        set_enabled(false);
+        Self::attach(Some(handle))
+    }
+
+    fn attach(callback: HOOKPROC) -> Result<Self, String> {
         // SAFETY: callback is in this executable; this thread pumps messages.
         let hook = unsafe {
             SetWindowsHookExW(
                 WH_KEYBOARD_LL,
-                Some(handle),
+                callback,
                 GetModuleHandleW(std::ptr::null()),
                 0,
             )
@@ -82,6 +109,36 @@ impl Hook {
         }
         Ok(Self(hook))
     }
+}
+
+// Windows reserves Win+Space for switching layouts. Only consume the exact
+// chord, including repeats and its matching Space-up even if Win lifts first.
+unsafe extern "system" fn win_space(code: i32, w: usize, l: isize) -> isize {
+    if code == HC_ACTION as i32 {
+        // SAFETY: WH_KEYBOARD_LL supplies a valid event for HC_ACTION.
+        let event = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        if event.vkCode == VK_SPACE as u32 {
+            let down = event.flags & LLKHF_UP == 0;
+            if SPACE_HELD.get() {
+                SPACE_HELD.set(down);
+                return 1;
+            }
+            let pressed = |key: u16| unsafe { GetAsyncKeyState(key.into()) < 0 };
+            if down
+                && (pressed(VK_LWIN) || pressed(VK_RWIN))
+                && ![VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE]
+                    .into_iter()
+                    .any(pressed)
+            {
+                SPACE_HELD.set(true);
+                // Deliver a real registered hotkey so Windows grants foreground
+                // activation and does not open Start when Win is released.
+                tap(RELAY.get());
+                return 1;
+            }
+        }
+    }
+    unsafe { CallNextHookEx(null_mut(), code, w, l) }
 }
 
 impl Drop for Hook {
@@ -117,6 +174,38 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                     control(vk, false);
                 }
                 return 1;
+            }
+            // H remains a valid label after Caps+F, even while Caps is held.
+            if vk == VK_H
+                && down
+                && MODE.get().is_none()
+                && (OFF_CAPS.get() || STATE.with_borrow(Hyper::waiting_for_chord))
+            {
+                HELD.with_borrow_mut(|keys| {
+                    keys[VK_H as usize] = true;
+                    keys[VK_CAPITAL as usize] = true;
+                });
+                OFF_CAPS.set(false);
+                mode(None);
+                unsafe {
+                    // Exit the tray menu's modal loop before dispatching the toggle.
+                    PostMessageW(OWNER.get(), WM_CANCELMODE, 0, 0);
+                    PostMessageW(OWNER.get(), TOGGLE_HYPER, 0, 0);
+                }
+                return 1;
+            }
+            if !enabled() {
+                // Defer a plain Caps Lock until we know this isn't Caps+H.
+                if vk == VK_CAPITAL {
+                    if down {
+                        OFF_CAPS.set(true);
+                        return 1;
+                    }
+                    if OFF_CAPS.replace(false) {
+                        return tap(VK_CAPITAL);
+                    }
+                }
+                return unsafe { CallNextHookEx(null_mut(), code, w, l) };
             }
             if let Some(current) = MODE.get() {
                 match vk {
@@ -235,7 +324,46 @@ fn binding(vk: u16, extra: bool) -> Key {
 }
 
 #[test]
+fn caps_h_toggles_once_across_both_release_orders() {
+    let event = |vk: u16, down: bool| {
+        let data = KBDLLHOOKSTRUCT {
+            vkCode: vk.into(),
+            flags: if down { 0 } else { LLKHF_UP },
+            ..Default::default()
+        };
+        unsafe { handle(HC_ACTION as i32, 0, std::ptr::from_ref(&data) as isize) }
+    };
+    // With no owner HWND, PostMessage targets this test thread's queue.
+    let toggle = || unsafe {
+        PeekMessageW(
+            &mut MSG::default(),
+            null_mut(),
+            TOGGLE_HYPER,
+            TOGGLE_HYPER,
+            PM_REMOVE,
+        ) != 0
+    };
+    set_enabled(false);
+    assert!(!toggle());
+    for first in [VK_H, VK_CAPITAL] {
+        assert_eq!(event(VK_CAPITAL, true), 1);
+        assert_eq!(event(VK_H, true), 1);
+        assert!(toggle());
+        set_enabled(!enabled());
+        assert_eq!(event(VK_H, true), 1);
+        assert_eq!(event(VK_CAPITAL, true), 1);
+        assert_eq!(event(first, false), 1);
+        let last = if first == VK_H { VK_CAPITAL } else { VK_H };
+        assert_eq!(event(last, false), 1);
+        assert!(!toggle());
+    }
+    assert!(!OFF_CAPS.get());
+    assert!(!enabled());
+}
+
+#[test]
 fn hold_caps_through_help_and_hint_selection() {
+    set_enabled(true);
     // Exercise the hook directly without injecting any system input.
     let event = |vk: u16, down: bool, time| {
         let data = KBDLLHOOKSTRUCT {
@@ -311,7 +439,7 @@ fn tap(key: u16) -> isize {
             ki: KEYBDINPUT {
                 wVk: key,
                 dwFlags: flags
-                    | if key == VK_ESCAPE {
+                    | if matches!(key, VK_ESCAPE | VK_CAPITAL) {
                         0
                     } else {
                         KEYEVENTF_EXTENDEDKEY

@@ -1,4 +1,5 @@
-use super::wide;
+use super::{tray_menu, wide};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU};
 use windows_sys::{
     Win32::{
         Foundation::HWND,
@@ -23,12 +24,22 @@ unsafe extern "system" fn callback(
 ) -> isize {
     // SAFETY: forward to the app's outer loop, never nest a popup in a callback.
     unsafe {
-        // Quit is always last. Keep Q available without a numeric prefix.
-        if msg == WM_MENUCHAR && matches!(w & 0xffff, 0x51 | 0x71) {
-            let count = GetMenuItemCount(l as HMENU);
-            if count > 0 {
-                return ((MNC_EXECUTE as isize) << 16) | (count - 1) as isize;
+        if msg == WM_MEASUREITEM && w == 0 && l != 0 {
+            let item = &mut *(l as *mut MEASUREITEMSTRUCT);
+            if item.CtlType == ODT_MENU {
+                tray_menu::measure(item);
+                return 1;
             }
+        }
+        if msg == WM_DRAWITEM && w == 0 && l != 0 {
+            let item = &*(l as *const DRAWITEMSTRUCT);
+            if item.CtlType == ODT_MENU {
+                tray_menu::draw(item);
+                return 1;
+            }
+        }
+        if msg == WM_MENUCHAR {
+            return tray_menu::mnemonic(l as HMENU, w & 0xffff);
         }
         if msg == CALLBACK {
             if matches!(
@@ -70,38 +81,24 @@ impl Tray {
 
     pub fn update(&mut self, active: bool) {
         let tip = wide(if active {
-            "Keyra • Hyper ON"
+            "Keyra · Hyper bật · Caps + H"
         } else {
-            "Keyra • Hyper OFF"
+            "Keyra · Hyper tắt · Caps + H"
         });
         self.0.szTip[..tip.len()].copy_from_slice(&tip);
-        // White K on a muted or violet tile. CreateIcon takes bottom-up BGRA.
-        let mut pixels = [0u32; 256];
-        for y in 0..16i32 {
-            for x in 0..16i32 {
-                let ink = (3..=12).contains(&y)
-                    && ((3..=4).contains(&x)
-                        || (5..=12).contains(&x) && (x - 6 - (y - 8).abs()).abs() <= 1);
-                pixels[((15 - y) * 16 + x) as usize] = if ink {
-                    0xffffffff
-                } else if active {
-                    0xff7848db
-                } else {
-                    0xff485365
-                };
-            }
-        }
-        // SAFETY: 16 rows of 16 mask bits and 16x16 32-bit pixels. Shell
-        // copies the icon before returning. Retry ADD after Explorer restarts.
+        // The executable bundles multi-size icons: 1 = app/active, 2 = inactive.
+        // Shell copies the selected frame, so release our non-shared handle.
         unsafe {
-            let icon = CreateIcon(
-                std::ptr::null_mut(),
-                16,
-                16,
-                1,
-                32,
-                [0u8; 32].as_ptr(),
-                pixels.as_ptr().cast(),
+            let module =
+                windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
+            let resource = if active { 1usize } else { 2usize };
+            let icon = LoadImageW(
+                module,
+                resource as *const u16,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_DEFAULTCOLOR,
             );
             if icon.is_null() {
                 return;

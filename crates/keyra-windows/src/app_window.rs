@@ -50,7 +50,7 @@ fn matches_process(hwnd: HWND, id: &str, exe: Option<&str>) -> bool {
     }
 }
 
-fn caption_matches(title: &str, path: &str) -> bool {
+pub(crate) fn caption_matches(title: &str, path: &str) -> bool {
     let title = title.trim_start_matches(['*', '●', ' ']);
     let file = std::path::Path::new(path);
     [file.file_name(), file.file_stem()]

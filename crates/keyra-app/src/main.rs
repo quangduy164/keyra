@@ -21,6 +21,7 @@ struct Config {
 fn parse(text: &str) -> Result<(Shortcut, Menu, bool, bool), String> {
     let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
     let shortcut = match config.shortcut.as_str() {
+        "Win+Space" => Shortcut::WinSpace,
         "Alt+Space" => Shortcut::AltSpace,
         "Ctrl+Alt+Space" => Shortcut::CtrlAltSpace,
         other => return Err(format!("Unsupported shortcut: {other}")),
@@ -34,14 +35,15 @@ fn parse(text: &str) -> Result<(Shortcut, Menu, bool, bool), String> {
 }
 
 fn run() -> Result<(), String> {
-    let text = match std::env::args_os().nth(1) {
+    let custom = std::env::args_os().nth(1);
+    let text = match &custom {
         Some(path) => {
-            std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {path:?}: {e}"))?
+            std::fs::read_to_string(path).map_err(|e| format!("Cannot read {path:?}: {e}"))?
         }
         None => DEFAULTS.into(),
     };
     let (shortcut, menu, hyper, extended) = parse(&text)?;
-    keyra_windows::run(shortcut, &menu, hyper, extended)
+    keyra_windows::run(shortcut, &menu, hyper, extended, custom.is_none())
 }
 
 fn main() -> std::process::ExitCode {
@@ -60,7 +62,8 @@ mod tests {
 
     #[test]
     fn shipped_config_is_usable() {
-        let (_, menu, hyper, extended) = parse(DEFAULTS).unwrap();
+        let (shortcut, menu, hyper, extended) = parse(DEFAULTS).unwrap();
+        assert!(matches!(shortcut, Shortcut::WinSpace));
         assert!(!extended);
         assert!(!hyper);
         assert_eq!(menu.items(), &[keyra_core::Command::Quit]);
@@ -68,7 +71,7 @@ mod tests {
 
     #[test]
     fn fails_on_typos_instead_of_registering_an_unexpected_key() {
-        assert!(parse(&DEFAULTS.replace("Alt+Space", "Alt+Spce")).is_err());
+        assert!(parse(&DEFAULTS.replace("Win+Space", "Win+Spce")).is_err());
         assert!(parse(&format!("{DEFAULTS}\nextra = true")).is_err());
     }
 }

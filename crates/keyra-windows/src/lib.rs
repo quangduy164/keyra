@@ -2,6 +2,7 @@
 mod app_window;
 mod automation;
 mod controls;
+mod documents;
 mod hints;
 mod keyboard;
 mod launcher;
@@ -12,6 +13,8 @@ mod pacing;
 mod scroll;
 mod text;
 mod tray;
+mod tray_menu;
+mod ui;
 use keyra_core::{Command, Menu};
 use std::{
     io,
@@ -26,13 +29,13 @@ use windows_sys::{
 };
 
 pub enum Shortcut {
+    WinSpace,
     AltSpace,
     CtrlAltSpace,
 }
 
 const HOTKEY: i32 = 1;
 const STOP: i32 = 2;
-const HYPER_HOTKEY: i32 = 3;
 const TOGGLE: usize = 100;
 const HINTS: usize = 102;
 const MOUSE: usize = 103;
@@ -48,10 +51,33 @@ pub fn report_error(error: &str) {
     }
 }
 
+struct Instance(windows_sys::Win32::Foundation::HANDLE);
+
+impl Instance {
+    fn acquire() -> Result<Option<Self>, String> {
+        use windows_sys::Win32::{Foundation::*, System::Threading::CreateMutexW};
+        // SAFETY: the session-local mutex lives until the message loop exits.
+        unsafe {
+            let handle = CreateMutexW(null(), 0, w!("Local\\Keyra.Launcher"));
+            if handle.is_null() {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            let instance = Self(handle);
+            Ok((GetLastError() != ERROR_ALREADY_EXISTS).then_some(instance))
+        }
+    }
+}
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 struct Popup {
     owner: HWND,
-    menu: HMENU,
-    hyper_hotkey: bool,
+    launcher_hook: Option<keyboard::Hook>,
 }
 
 impl Drop for Popup {
@@ -59,24 +85,22 @@ impl Drop for Popup {
         // SAFETY: the popup owns both handles on this thread. Destroying
         // the window also releases any hotkey registered to it.
         unsafe {
+            self.launcher_hook = None;
             UnregisterHotKey(self.owner, HOTKEY);
-            if self.hyper_hotkey {
-                UnregisterHotKey(self.owner, HYPER_HOTKEY);
-            }
-            DestroyMenu(self.menu);
             DestroyWindow(self.owner);
         }
     }
 }
 
 impl Popup {
-    fn new(shortcut: Shortcut, items: &Menu) -> Result<Self, String> {
+    fn new(shortcut: Shortcut) -> Result<Self, String> {
         let mods = match shortcut {
+            Shortcut::WinSpace => MOD_WIN,
             Shortcut::AltSpace => MOD_ALT,
             Shortcut::CtrlAltSpace => MOD_CONTROL | MOD_ALT,
         };
         // SAFETY: STATIC is a predefined class. This hidden top-level window
-        // owns the popup; AppendMenuW copies each temporary UTF-16 label.
+        // owns the popup and receives tray events.
         unsafe {
             let owner = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -95,125 +119,54 @@ impl Popup {
             if owner.is_null() {
                 return Err(io::Error::last_os_error().to_string());
             }
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                let error = io::Error::last_os_error();
-                DestroyWindow(owner);
-                return Err(error.to_string());
-            }
-            // A conflicting shortcut must not disable the tray toggle.
-            let hyper_hotkey = RegisterHotKey(
+            let mut popup = Self {
+                launcher_hook: None,
                 owner,
-                HYPER_HOTKEY,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                VK_H.into(),
-            ) != 0;
-            let popup = Self {
-                owner,
-                menu,
-                hyper_hotkey,
             };
-            for (index, command) in items.items().iter().enumerate() {
-                let id = index + 1;
-                let label = if *command == Command::Quit {
-                    if (index > 0 && AppendMenuW(menu, MF_SEPARATOR, 0, null()) == 0)
-                        || AppendMenuW(menu, MF_STRING, TOGGLE, w!("&Hyper Key")) == 0
-                        || AppendMenuW(menu, MF_STRING, HINTS, w!("Hint Mode (&F)\tCaps + F")) == 0
-                        || AppendMenuW(
-                            menu,
-                            MF_STRING,
-                            MOUSE,
-                            if keyboard::extended() {
-                                w!("&Mouse Mode\tCaps + M")
-                            } else {
-                                w!("&Mouse · Điều khiển chuột\tM")
-                            },
-                        ) == 0
-                        || AppendMenuW(menu, MF_SEPARATOR, 0, null()) == 0
-                    {
-                        return Err(io::Error::last_os_error().to_string());
-                    }
-                    wide("Thoát Keyra\tQ")
-                } else {
-                    wide(&format!("&{id}   {}", command.label()))
-                };
-                if AppendMenuW(menu, MF_STRING, id, label.as_ptr()) == 0 {
-                    return Err(io::Error::last_os_error().to_string());
-                }
-            }
-            if RegisterHotKey(owner, HOTKEY, mods | MOD_NOREPEAT, VK_SPACE.into()) == 0 {
+            let keys = if mods == MOD_WIN {
+                VK_F13..=VK_F24
+            } else {
+                VK_SPACE..=VK_SPACE
+            };
+            let Some(key) = keys
+                .rev()
+                .find(|&vk| RegisterHotKey(owner, HOTKEY, mods | MOD_NOREPEAT, vk.into()) != 0)
+            else {
                 return Err(format!(
                     "Cannot register shortcut. Check for conflicts or another Keyra instance: {}",
                     io::Error::last_os_error()
                 ));
+            };
+            if mods == MOD_WIN {
+                popup.launcher_hook = Some(keyboard::Hook::launcher(key)?);
             }
             Ok(popup)
-        }
-    }
-
-    fn choose(&self, active: bool) -> usize {
-        // SAFETY: both handles outlive the modal call. Foreground activation
-        // and restoration are best effort under Windows focus restrictions.
-        unsafe {
-            let state = if active { "Đang bật" } else { "Đang tắt" };
-            let shortcut = if self.hyper_hotkey {
-                "Ctrl + Alt + H"
-            } else {
-                "H (trong menu)"
-            };
-            let label = wide(&format!("&Hyper Key · {state}\t{shortcut}"));
-            ModifyMenuW(
-                self.menu,
-                TOGGLE as u32,
-                MF_BYCOMMAND | MF_STRING | if active { MF_CHECKED } else { MF_UNCHECKED },
-                TOGGLE,
-                label.as_ptr(),
-            );
-            let previous = GetForegroundWindow();
-            EnableMenuItem(
-                self.menu,
-                MOUSE as u32,
-                if active { MF_ENABLED } else { MF_GRAYED },
-            );
-            EnableMenuItem(
-                self.menu,
-                HINTS as u32,
-                if active { MF_ENABLED } else { MF_GRAYED },
-            );
-            SetForegroundWindow(self.owner);
-            let id = TrackPopupMenu(
-                self.menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | TPM_CENTERALIGN | TPM_VCENTERALIGN,
-                GetSystemMetrics(SM_CXSCREEN) / 2,
-                GetSystemMetrics(SM_CYSCREEN) / 2,
-                0,
-                self.owner,
-                null(),
-            );
-            PostMessageW(self.owner, WM_NULL, 0, 0);
-            if !previous.is_null() && GetForegroundWindow() == self.owner {
-                SetForegroundWindow(previous);
-            }
-            id as usize
         }
     }
 }
 
 struct Session {
+    remember: bool,
     tray: tray::Tray,
-    hook: Option<keyboard::Hook>,
     owner: HWND,
 }
 
 impl Session {
+    fn change_hyper(&mut self, enabled: bool) -> Result<(), String> {
+        self.set_hyper(enabled)?;
+        if self.remember {
+            search::save_hyper(enabled)
+                .map_err(|e| format!("Không lưu được trạng thái Hyper: {e}"))?;
+        }
+        Ok(())
+    }
+
     fn set_hyper(&mut self, enabled: bool) -> Result<(), String> {
-        if enabled == self.hook.is_some() {
+        if enabled == keyboard::enabled() {
             return Ok(());
         }
         if enabled {
-            let hook = keyboard::Hook::install(self.owner)?;
-            // SAFETY: the owner outlives this session. On failure the local
-            // hook is dropped so Hyper never runs without its off switch.
+            // Do not enable Hyper unless the emergency shortcut is available.
             if unsafe {
                 RegisterHotKey(
                     self.owner,
@@ -225,35 +178,51 @@ impl Session {
             {
                 return Err("Ctrl+Alt+Backspace unavailable. Hyper remains off.".into());
             }
-            self.hook = Some(hook);
         } else {
-            self.hook = None;
             // SAFETY: shortcut was registered by this session.
             unsafe {
                 UnregisterHotKey(self.owner, STOP);
             }
         }
+        keyboard::set_enabled(enabled);
         self.tray.update(enabled);
         Ok(())
     }
 }
 
-pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Result<(), String> {
+pub fn run(
+    shortcut: Shortcut,
+    menu: &Menu,
+    hyper: bool,
+    extended: bool,
+    remember: bool,
+) -> Result<(), String> {
+    let Some(_instance) = Instance::acquire()? else {
+        return Ok(());
+    };
     keyboard::configure(extended);
     // SAFETY: set pixel coordinates before creating any HWND on this thread.
     unsafe {
         use windows_sys::Win32::UI::HiDpi::*;
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let popup = Popup::new(shortcut, menu)?;
+    let popup = Popup::new(shortcut)?;
     let mut launcher = launcher::Launcher::new()?;
+    let _keyboard = keyboard::Hook::install(popup.owner)?;
     let mut session = Session {
+        remember,
         tray: tray::Tray::new(popup.owner)?,
-        hook: None,
         owner: popup.owner,
     };
     session.tray.update(false);
-    session.set_hyper(hyper)?;
+    let enabled = if remember {
+        search::load_hyper().unwrap_or(hyper)
+    } else {
+        hyper
+    };
+    if let Err(error) = session.set_hyper(enabled) {
+        report_error(&error);
+    }
     let mut hints: Option<hints::Hints> = None;
     let mut selection: Option<text::Selection> = None;
     let mut controls = controls::Controls::new(popup.owner);
@@ -287,7 +256,7 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Resu
                 continue;
             }
             if msg.message == keyboard::CONTROL_EVENT {
-                if session.hook.is_some() && controls.event(msg.wParam as u16, msg.lParam != 0) {
+                if keyboard::enabled() && controls.event(msg.wParam as u16, msg.lParam != 0) {
                     keyboard::mode(None);
                 }
                 continue;
@@ -311,14 +280,14 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Resu
             }
             if msg.message == keyboard::MODE_EVENT {
                 let key = msg.wParam as u16;
-                if key == START_MOUSE && session.hook.is_some() {
+                if key == START_MOUSE && keyboard::enabled() {
                     keyboard::mode(controls.mouse().then_some(START_MOUSE));
                 } else if let Some(view) = selection.as_mut() {
                     if !view.handle(key) {
                         selection = None;
                         keyboard::mode(None);
                     }
-                } else if key == keyboard::START_TEXT && session.hook.is_some() {
+                } else if key == keyboard::START_TEXT && keyboard::enabled() {
                     controls.reset();
                     selection = text::Selection::open(popup.owner);
                     keyboard::mode(selection.is_some().then_some(key));
@@ -327,7 +296,7 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Resu
                         hints = None;
                         keyboard::mode(None);
                     }
-                } else if session.hook.is_some() && key == START_HINTS {
+                } else if keyboard::enabled() && key == START_HINTS {
                     controls.hints_requested();
                     hints =
                         hints::Hints::open(popup.owner, &controls.router, &mut controls.scanner);
@@ -336,16 +305,18 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Resu
                 continue;
             }
             if msg.message == tray::RESTORE {
-                session.tray.update(session.hook.is_some());
+                session.tray.update(keyboard::enabled());
                 continue;
             }
-            if msg.message == WM_HOTKEY && matches!(msg.wParam as i32, STOP | HYPER_HOTKEY) {
+            if msg.message == keyboard::TOGGLE_HYPER
+                || (msg.message == WM_HOTKEY && msg.wParam == STOP as usize)
+            {
                 controls.reset();
                 hints = None;
                 selection = None;
                 controls.scanner = Default::default();
-                let enable = msg.wParam == HYPER_HOTKEY as usize && session.hook.is_none();
-                if let Err(error) = session.set_hyper(enable) {
+                let enable = msg.message == keyboard::TOGGLE_HYPER && !keyboard::enabled();
+                if let Err(error) = session.change_hyper(enable) {
                     report_error(&error);
                 }
                 continue;
@@ -371,8 +342,8 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Resu
             continue;
         }
         launcher.hide();
-        let active = session.hook.is_some();
-        let selected = popup.choose(active);
+        let active = keyboard::enabled();
+        let selected = tray_menu::choose(popup.owner, menu, active);
         if matches!(selected, HINTS | MOUSE) && active {
             let start = match selected {
                 MOUSE => START_MOUSE,
@@ -385,7 +356,7 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, extended: bool) -> Resu
         }
         if selected == TOGGLE {
             controls.scanner = Default::default();
-            if let Err(error) = session.set_hyper(!active) {
+            if let Err(error) = session.change_hyper(!active) {
                 report_error(&error);
             }
             continue;

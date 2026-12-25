@@ -10,23 +10,27 @@ Cần Rust stable (edition 2024, MSVC), Visual Studio Build Tools với Desktop 
 cargo run --locked
 ```
 
-Nhấn **Alt+Space** để tìm ứng dụng và tệp, kể cả khi Hyper tắt. Gõ tên, chọn bằng **↑/↓**, nhấn **Enter** để mở. **Esc** hoặc nhấn lại **Alt+Space** để đóng. Keyra không đăng ký Win+Space.
+Nhấn **Win+Space** để tìm ứng dụng và tệp, kể cả khi Hyper tắt. Gõ tên, chọn bằng **↑/↓**, nhấn **Enter** để mở. **Esc** hoặc nhấn lại **Win+Space** để đóng. Trong lúc Keyra chạy, tổ hợp này thay thế chức năng chuyển bộ gõ của Windows.
 
 Mặc định chỉ tìm ứng dụng trong AppsFolder của Windows. Có thể gõ tắt, ví dụ `vsc` cho Visual Studio Code. Keyra không truy vấn Windows Search hay quét ổ đĩa.
 
-Ứng dụng và tệp bạn thường mở hoặc chuyển tới bằng Keyra được ưu tiên. Có thể gõ tiếng Việt không dấu, ví dụ `de an` để tìm `Đề án`. Tên khớp hoàn toàn vẫn đứng đầu. Mỗi lượt dùng giảm một nửa trọng số sau 7 ngày. Keyra lưu điểm và thời điểm dùng gần nhất theo mã ứng dụng hoặc đường dẫn tệp tại `%LOCALAPPDATA%\Keyra\usage.tsv`, không lưu từ khóa tìm kiếm. Gỡ tệp cũng xóa điểm của tệp đó.
+Khi chưa gõ, Keyra ưu tiên ứng dụng và tệp hay dùng. Khi tìm, tên khớp hoàn toàn luôn đứng đầu. Mặc định, Keyra ưu tiên đầu tên hoặc bí danh, chữ viết tắt rồi đến các từ phía sau. Gõ `vs`, `vsc`, `vs code` hoặc `vscode` để tìm Visual Studio Code. Có thể bỏ dấu tiếng Việt (`de an` → Đề án) hoặc bỏ bớt chữ (`slk` → Slack). Keyra dùng nucleo-matcher để chấm điểm các ký tự khớp theo thứ tự trong tên ứng dụng và tệp.
+
+Keyra học riêng từng từ khóa sau khi mở hoặc chuyển cửa sổ thành công. Ví dụ, mặc định `ch` ưu tiên ChatGPT hơn Google Chrome. Nếu thường chọn Chrome bằng `ch`, Chrome có thể lên đầu cho riêng `ch`. Mỗi lượt dùng giảm một nửa trọng số sau 7 ngày.
+
+Keyra lưu điểm chung và tối đa 512 cặp từ khóa–mục đã chọn trong `%LOCALAPPDATA%\Keyra\usage.tsv` trên máy. Gỡ tệp cũng xóa điểm của tệp đó. Để đặt lại toàn bộ lịch sử xếp hạng, thoát Keyra rồi xóa `usage.tsv`.
 
 - Với ứng dụng đã có cửa sổ, Keyra ưu tiên đưa cửa sổ khớp gần phía trước nhất lên và khôi phục nếu đang thu nhỏ. Nếu không tìm được cửa sổ phù hợp, Keyra khởi chạy ứng dụng.
-- **Đang mở**: Keyra nhận ra cửa sổ ứng dụng hoặc tài liệu. Với Notepad, Word, Excel, PowerPoint, một số trình đọc PDF và trình soạn thảo, Keyra đối chiếu đường dẫn trên tiêu đề hoặc đường dẫn lúc khởi chạy kèm tên tài liệu hiện tại. Nếu ứng dụng mở tệp trong tab nền hoặc không cung cấp đường dẫn, Keyra dùng ứng dụng mặc định.
-- Bấm **+ Thêm tệp** để chọn một hoặc nhiều tệp. Bấm **Tệp của tôi** để xem riêng danh sách tệp và **‹ Tất cả** để quay lại.
+- **Đang mở**: Keyra kiểm tra lại các dòng đang hiển thị sau khoảng 2 giây, dừng khi đóng bảng. Ngoài tiêu đề và đường dẫn lúc khởi chạy, Keyra có thể nhận diện tab nền nếu trình soạn thảo hoặc trình đọc PDF cung cấp đường dẫn đầy đủ và cho phép chọn tab. Với cửa sổ Office, Keyra còn kiểm tra tiến trình nào đang giữ tệp khi tiêu đề phù hợp. Nếu không xác định được cửa sổ, Keyra dùng ứng dụng mặc định. Nhấn Esc để hủy trong lúc tìm.
+- Chọn biểu tượng thư mục **Quản lý tệp** (Tab → Enter từ ô tìm kiếm), sau đó **+ Thêm tệp** để chọn một hoặc nhiều tệp. Chọn **←** để quay lại. Xem thêm [quy tắc giao diện](design.md).
 - Bấm **Gỡ** cạnh tệp để bỏ đường dẫn khỏi danh sách. Tệp gốc vẫn còn trên máy. Có thể dùng **Tab** / **Shift + Tab** để chọn nút rồi nhấn **Enter**.
 - Danh sách đường dẫn được lưu tại `%LOCALAPPDATA%\Keyra\files.txt`. **Mất đường dẫn** nghĩa là không còn tìm thấy tệp ở vị trí đã lưu. Nếu đổi tên hoặc di chuyển tệp, gỡ đường dẫn cũ rồi thêm lại.
 
-Để mở menu Keyra, bấm biểu tượng **K** trên khay hệ thống hoặc dùng **Win+B** và các phím mũi tên để tới K rồi nhấn Enter. Menu mặc định gồm Hyper Key, Hint Mode, Mouse và Thoát Keyra. Nhấn **Q** trong menu để thoát hẳn.
+Để mở menu Keyra, bấm biểu tượng **K** trên khay hệ thống hoặc dùng **Win+B** và các phím mũi tên để tới K rồi nhấn Enter. Trong menu, nhấn **H** để bật/tắt Hyper, **F** để mở Hint Mode, **M** để mở Mouse Mode hoặc **Q** để thoát Keyra. **Esc** đóng menu. Khi Hyper tắt, hai mục F và M bị vô hiệu hóa.
 
 ### Hyper Key
 
-Nhấn **Ctrl + Alt + H** ở bất kỳ ứng dụng nào để bật hoặc tắt Hyper. Menu biểu tượng **K** hiển thị trạng thái và phím tắt. Nếu tổ hợp đã bị ứng dụng khác chiếm, mở menu K rồi nhấn **H**. Biểu tượng K chuyển từ xám sang tím khi bật. Thay đổi chỉ áp dụng cho phiên hiện tại. Đặt `hyper = true` trong cấu hình riêng nếu muốn bật từ lúc khởi động.
+Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc tắt Hyper. Khi Hyper tắt, nhấn rồi thả riêng Caps Lock để đổi chữ hoa. Thoát Keyra sẽ trả bàn phím về cho Windows. Menu biểu tượng **K** hiển thị trạng thái và phím tắt. Bạn cũng có thể mở menu K rồi nhấn **H**. Biểu tượng K chuyển từ xám sang xanh dương khi bật. Keyra nhớ lần bật/tắt gần nhất trong `%LOCALAPPDATA%\Keyra\hyper.txt`, kể cả khi tắt khẩn cấp. Khi truyền tệp cấu hình riêng, Keyra dùng `hyper` trong tệp và không thay đổi trạng thái đã lưu.
 
 | Thao tác khi bật Hyper | Kết quả |
 | --- | --- |
@@ -35,11 +39,13 @@ Nhấn **Ctrl + Alt + H** ở bất kỳ ứng dụng nào để bật hoặc t�
 | Giữ Caps Lock + V | Bôi đen và sao chép chữ |
 | Giữ Caps Lock + W / A / S / D | Lên / trái / xuống / phải, có lặp |
 | Giữ Caps Lock một mình rồi thả | Không gửi phím |
-| Ctrl+Alt+Backspace | Tắt Hyper, trả Caps Lock về bình thường |
+| Ctrl+Alt+Backspace | Tắt Hyper khẩn cấp |
 
 Nếu Caps Lock đang bật chữ hoa, tắt chữ hoa trước khi bật Hyper. Tổ hợp khác vẫn chuyển phím đi và hủy Esc. Windows có thể chặn điều hướng vào ứng dụng có quyền cao hơn Keyra.
 
-Alt+Space thay thế menu hệ thống mặc định khi Keyra đang chạy và có thể xung đột với launcher khác. Nếu đăng ký thất bại, đóng phiên Keyra cũ hoặc dùng cấu hình riêng:
+Để mở Keyra khi đăng nhập, chạy `cargo build --release --locked` rồi `.\scripts\startup.ps1`. Lối tắt trỏ đến `target\release\keyra.exe`; dùng `.\scripts\startup.ps1 -Disable` để gỡ lối tắt trước khi di chuyển dự án hoặc chạy `cargo clean`.
+
+Để giữ Win+Space cho Windows, thoát Keyra rồi dùng cấu hình riêng:
 
 ```powershell
 Copy-Item config/default.toml keyra.toml
@@ -47,7 +53,7 @@ notepad keyra.toml
 cargo run --locked -- keyra.toml
 ```
 
-Đổi shortcut thành "Ctrl+Alt+Space" nếu cần. Mặc định `commands = []`. Muốn thêm lại các mục mở nhanh trong menu khay hệ thống, đặt `commands = ["notepad", "calculator", "explorer"]` trong cấu hình riêng. Không truyền đường dẫn thì dùng cấu hình mặc định nhúng lúc build.
+Đổi shortcut thành "Alt+Space" hoặc "Ctrl+Alt+Space" nếu cần. Mặc định `commands = []`. Muốn thêm lại các mục mở nhanh trong menu khay hệ thống, đặt `commands = ["notepad", "calculator", "explorer"]` trong cấu hình riêng. Không truyền đường dẫn thì dùng cấu hình mặc định nhúng lúc build.
 
 ### Bảng phím tắt và cuộn trang
 
@@ -87,13 +93,13 @@ Nhấn **Caps + V**, thả cả hai phím rồi gõ nhãn cạnh đoạn chữ. 
 | L | Chuyển giữa chữ và địa chỉ nếu liên kết cung cấp URL HTTP(S) |
 | Backspace | Xóa phím nhãn hoặc quay lại danh sách nhãn |
 
-Xem trước nội dung ở cuối màn hình. Mỗi nhãn là một vùng chữ do ứng dụng cung cấp, có thể là cả ô nhập. Keyra bỏ qua ô mật khẩu mà Windows nhận diện. Ảnh, PDF dạng ảnh và ứng dụng không hỗ trợ Windows UI Automation TextPattern có thể không chọn được chữ. Chế độ này sao chép văn bản thuần.
+Cuối màn hình hiển thị phần đầu đoạn đang chọn. Khi điều chỉnh, Keyra chỉ yêu cầu tối đa 128 đơn vị UTF-16. Nhấn Enter để đọc và kiểm tra toàn bộ vùng chọn trước khi sao chép văn bản thuần. Mỗi nhãn là một vùng chữ do ứng dụng cung cấp, có thể là cả ô nhập. Keyra bỏ qua ô mật khẩu mà Windows nhận diện. Ảnh, PDF dạng ảnh và ứng dụng không hỗ trợ Windows UI Automation TextPattern có thể không chọn được chữ.
 
 ### Hint Mode
 
 Bạn có thể bấm F ngay. Nếu vừa dùng nhãn trong 30 giây qua, lần giữ Caps kế tiếp sẽ chuẩn bị nhãn sau khoảng 25 ms. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
 
-Bật Hyper bằng **Ctrl + Alt + H** nếu biểu tượng K đang xám. Trong cửa sổ cần thao tác, nhấn **Caps + F** rồi thả cả hai phím. Cũng có thể chọn **F** từ menu Keyra.
+Bật Hyper bằng **Caps + H** nếu biểu tượng K đang xám. Trong cửa sổ cần thao tác, nhấn **Caps + F** rồi thả cả hai phím. Cũng có thể chọn **F** từ menu Keyra.
 
 - Gõ chữ trên nhãn vàng để click nút, liên kết hoặc đặt focus vào ô nhập. Không cần Enter.
 - Nhãn tím chỉ đổi vùng cuộn. Bạn vẫn gõ được ở ô nhập cũ.

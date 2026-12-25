@@ -2,7 +2,7 @@
 //! Only explicit Enter transfers the selected text to the clipboard.
 use crate::{
     hints,
-    overlay::{Badge, Overlay, Region},
+    overlay::{Badge, BadgeKind, Overlay, Region},
     scroll,
 };
 use keyra_core::hints::{LIMIT, labels};
@@ -45,7 +45,12 @@ pub struct Selection {
 }
 
 fn banner(screen: Region, msg: &str) -> Badge {
-    (screen.width / 2, screen.height - 65, msg.into(), false)
+    (
+        screen.width / 2,
+        screen.height - 65,
+        msg.into(),
+        BadgeKind::Message,
+    )
 }
 
 impl Selection {
@@ -333,16 +338,23 @@ fn adjust(range: &IUIAutomationTextRange, key: u16) -> Result<()> {
     Ok(())
 }
 
+const COPY_LIMIT: i32 = 1_000_000;
+
+// Keep each adjustment to one bounded provider call. Full text is read
+// and verified only after Enter.
+pub(crate) fn sample(range: &IUIAutomationTextRange) -> Result<String> {
+    unsafe { Ok(range.GetText(128)?.to_string()) }
+}
+
 fn preview(text: &str) -> String {
     let mut chars = text
         .chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch });
-    let head = chars.by_ref().take(26).collect::<String>();
-    if chars.clone().count() <= 26 {
-        return head + &chars.collect::<String>();
+    let mut head = chars.by_ref().take(52).collect::<String>();
+    if chars.next().is_some() {
+        head.push('…');
     }
-    let tail = chars.rev().take(24).collect::<Vec<_>>();
-    format!("{head} … {}", tail.iter().rev().collect::<String>())
+    head
 }
 
 fn badges(
@@ -370,7 +382,7 @@ fn badges(
                             .any(|(u, v, _, _): &Badge| (u - a).abs() < 31 && (v - b).abs() < 22)
                 })
                 .unwrap_or((x, y));
-            out.push((x, y, suffix.to_string(), false));
+            out.push((x, y, suffix.to_string(), BadgeKind::Click));
         }
     }
     out.push(banner(
@@ -398,7 +410,7 @@ fn session(
     }
     let codes = labels(blocks.len());
     let mut prefix = String::new();
-    let mut first = None;
+    let mut first: Option<usize> = None;
     let mut selected: Option<IUIAutomationTextRange> = None;
     let mut last = 0;
     let mut shown = String::new();
@@ -434,9 +446,10 @@ fn session(
             }
             if let Some(range) = &selected {
                 if key == VK_RETURN {
-                    if blocks[last].valid()
-                        && first.is_some_and(|i: usize| blocks[i].valid())
-                        && range.GetText(1_000_001)? == shown
+                    if let Some(start) = first
+                        && blocks[last].valid()
+                        && blocks[start].valid()
+                        && sample(range)? == shown
                     {
                         if use_url && let Some(url) = link {
                             let value = blocks[last]
@@ -450,7 +463,18 @@ fn session(
                             }
                             send(Update::Copy(url));
                         } else {
-                            send(Update::Copy(shown));
+                            let text = range.GetText(COPY_LIMIT + 1)?;
+                            if text.is_empty() || text.len() > COPY_LIMIT as usize {
+                                send(Update::Error("Đoạn trống hoặc quá dài"));
+                            } else if range.GetText(COPY_LIMIT + 1)? != text
+                                || sample(range)? != shown
+                                || !blocks[last].valid()
+                                || !blocks[start].valid()
+                            {
+                                send(Update::Error("Văn bản đã đổi, hãy chọn lại"));
+                            } else {
+                                send(Update::Copy(text.to_string()));
+                            }
                         }
                     } else {
                         send(Update::Error("Văn bản đã đổi, hãy chọn lại"));
@@ -521,8 +545,8 @@ fn session(
             if !blocks[last].valid() || GetForegroundWindow() as usize != window {
                 break;
             }
-            shown = r.GetText(1_000_001)?.to_string();
-            if shown.is_empty() || shown.encode_utf16().count() > 1_000_000 {
+            shown = sample(r)?;
+            if shown.is_empty() {
                 send(Update::Error("Đoạn trống hoặc quá dài"));
                 return Ok(());
             }

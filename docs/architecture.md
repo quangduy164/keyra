@@ -22,7 +22,8 @@ keyra (crates/keyra-app) ────► keyra-windows
 ## Mở rộng theo tính năng
 
 - Thêm lệnh: cập nhật Command, nhãn, tên cấu hình và nhánh thực thi Windows; thêm test thứ tự và hủy. Không thực thi chuỗi shell lấy từ TOML.
-- Hyper Key: `keyra-core/src/hyper.rs` phân loại tap, hold và chord theo thời gian sự kiện. `keyboard.rs` chỉ cài WH_KEYBOARD_LL khi bật, bỏ qua input mô phỏng, không lưu văn bản. Mỗi lần điều hướng gửi đủ cặp down/up. Session giữ hook và phím tắt tắt nhanh; nếu không đăng ký được phím tắt thì hook tự hủy.
+- Win+Space: hook riêng chuyển tổ hợp này thành Win + một phím còn trống từ F13 đến F24 đã đăng ký để launcher nhận quyền lấy tiêu điểm ngay cả khi Hyper tắt. Alt+Space và Ctrl+Alt+Space đăng ký trực tiếp.
+- Hyper Key: `keyra-core/src/hyper.rs` phân loại tap, hold và chord theo thời gian sự kiện. `keyboard.rs` giữ hook trong vòng đời Keyra để nhận Caps + H, bỏ qua input mô phỏng. Khi Hyper tắt, nhấn riêng Caps Lock được gửi lại lúc thả phím. Mỗi lần điều hướng gửi đủ cặp down/up. Chỉ bật Hyper nếu đăng ký được Ctrl + Alt + Backspace. Khi đổi trạng thái, tiếp tục chặn phím lặp cho đến khi thả Caps và H.
 - Khay hệ thống: `tray.rs` nhận callback Shell và TaskbarCreated trên cửa sổ ẩn, chuyển yêu cầu về vòng lặp chính. Khi thoát, session giải phóng icon và hook trước khi hủy cửa sổ.
 - Bố cục mặc định gán WASD, ↑/↓, F và V. Mouse mở từ menu. Tùy chọn extended_shortcuts khôi phục các phím phụ.
 - Caps + V: text.rs tìm các vùng chữ đang hiển thị, loại ô mật khẩu và dùng TextPattern trong luồng COM riêng. Chỉ lấy chữ khi người dùng chọn nhãn, không đưa nội dung vào bộ nhớ đệm của Caps + F. Trước khi ghi CF_UNICODETEXT, kiểm tra lại vùng chọn và cửa sổ phía trước. Esc đóng kênh nhận kết quả.

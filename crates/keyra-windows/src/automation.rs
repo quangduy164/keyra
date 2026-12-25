@@ -1,7 +1,12 @@
 //! COM interfaces never cross threads. UI receives only physical screen points.
 use crate::overlay::{Region, click};
 use crate::scroll::{self, Area};
-pub type HintPoint = ((i32, i32), Option<Area>);
+#[derive(Clone, Copy, PartialEq)]
+pub struct HintPoint {
+    pub point: (i32, i32),
+    pub area: Option<Area>,
+    pub rect: Option<RECT>,
+}
 use keyra_core::hints::LIMIT;
 use std::sync::mpsc::{Receiver, Sender};
 use windows::{
@@ -79,7 +84,7 @@ fn bench_hint_scan() {
         let points = results.recv().unwrap();
         let elapsed = start.elapsed();
         drop(select);
-        let panes = points.iter().filter(|(_, area)| area.is_some()).count();
+        let panes = points.iter().filter(|p| p.area.is_some()).count();
         counts.insert((points.len() - panes, panes));
         if i % 3 == 0 {
             reference = points;
@@ -183,12 +188,72 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
                 .checked_sub(snapshot.offset)
                 .and_then(|i| snapshot.targets.get(i))
             {
-                let _ = activate(view, t);
+                let _ = activate(&api, view, t);
             }
             cached = None;
         }
     }
     Ok(())
+}
+
+fn clickable(kind: UIA_CONTROLTYPE_ID) -> bool {
+    [
+        UIA_ButtonControlTypeId,
+        UIA_HyperlinkControlTypeId,
+        UIA_EditControlTypeId,
+        UIA_ComboBoxControlTypeId,
+        UIA_CheckBoxControlTypeId,
+        UIA_RadioButtonControlTypeId,
+        UIA_TabItemControlTypeId,
+        UIA_MenuItemControlTypeId,
+        UIA_ListItemControlTypeId,
+        UIA_TreeItemControlTypeId,
+        UIA_SplitButtonControlTypeId,
+        UIA_DataItemControlTypeId,
+    ]
+    .contains(&kind)
+}
+
+// Chromium exposes both a list item and its actual button. Their centers
+// can differ by one pixel, or the list item can wrap an entire group.
+fn represented_by_child(row: RECT, action: RECT) -> bool {
+    let mid = row.top.midpoint(row.bottom);
+    let x = row.left.midpoint(row.right);
+    let inside = action.left >= row.left.saturating_sub(2)
+        && action.right <= row.right.saturating_add(2)
+        && action.top >= row.top.saturating_sub(2)
+        && action.bottom <= row.bottom.saturating_add(2);
+    inside
+        && (((action.left..action.right).contains(&x)
+            && (action.top..action.bottom).contains(&mid))
+            || (action.right.saturating_sub(action.left) >= row.right.saturating_sub(row.left) / 2
+                && action.top.abs_diff(row.top) <= 2))
+}
+
+// Wide sibling buttons can overlap at the edge of a scrolled list. When
+// the nominal center is covered, use the middle of the exposed strip.
+fn exposed_center(mut visible: RECT, previous: impl Iterator<Item = RECT>) -> (i32, i32) {
+    let width = visible.right.saturating_sub(visible.left);
+    if width >= 100 && width >= visible.bottom.saturating_sub(visible.top).saturating_mul(2) {
+        for other in previous {
+            let y = visible.top.midpoint(visible.bottom);
+            if other.left > visible.left + 2
+                || other.right < visible.right - 2
+                || !(other.top..other.bottom).contains(&y)
+            {
+                continue;
+            }
+            if other.top < visible.top && other.bottom < visible.bottom {
+                visible.top = other.bottom;
+            } else if other.bottom > visible.bottom && other.top > visible.top {
+                visible.bottom = other.top;
+            }
+        }
+    }
+    (
+        visible.left.midpoint(visible.right),
+        visible.top.midpoint(visible.bottom),
+    )
 }
 
 fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
@@ -219,7 +284,8 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         let all = root.FindAllBuildCache(TreeScope_Subtree, &filter, &cache)?;
         #[cfg(test)]
         let fetch = begin.elapsed() - setup;
-        let mut targets = Vec::new();
+        let mut targets: Vec<Target> = Vec::new();
+        let mut rows = Vec::new();
         let mut occupied = std::collections::HashSet::new();
         for i in 0..all.Length()?.min(10000) {
             let Ok(element) = all.GetElement(i) else {
@@ -235,60 +301,83 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
             if let Some(p) = scroll::pane(&element, bounds, rect, kind) {
                 panes.push(p);
             }
-            if targets.len() >= LIMIT
-                || ![
-                    UIA_ButtonControlTypeId,
-                    UIA_HyperlinkControlTypeId,
-                    UIA_EditControlTypeId,
-                    UIA_ComboBoxControlTypeId,
-                    UIA_CheckBoxControlTypeId,
-                    UIA_RadioButtonControlTypeId,
-                    UIA_TabItemControlTypeId,
-                    UIA_MenuItemControlTypeId,
-                    UIA_ListItemControlTypeId,
-                    UIA_TreeItemControlTypeId,
-                    UIA_SplitButtonControlTypeId,
-                    UIA_DataItemControlTypeId,
-                ]
-                .contains(&kind)
-            {
+            if targets.len() >= LIMIT || !clickable(kind) {
                 continue;
             }
-            let left = rect.left.max(s.x);
-            let top = rect.top.max(s.y);
-            let right = rect.right.min(s.x + s.width);
-            let bottom = rect.bottom.min(s.y + s.height);
+            let left = rect.left.max(s.x).max(bounds.left);
+            let top = rect.top.max(s.y).max(bounds.top);
+            let right = rect.right.min(s.x + s.width).min(bounds.right);
+            let bottom = rect.bottom.min(s.y + s.height).min(bounds.bottom);
             if right <= left || bottom <= top {
                 continue;
             }
-            let point = (left + (right - left) / 2, top + (bottom - top) / 2);
-            if !occupied.insert(point) {
-                continue;
-            }
-            targets.push(Target {
+            let point = exposed_center(
+                RECT {
+                    left,
+                    right,
+                    top,
+                    bottom,
+                },
+                targets.iter().map(|t| t.rect),
+            );
+            let target = Target {
                 element,
                 rect,
                 point,
                 edit: kind == UIA_EditControlTypeId,
-            });
+            };
+            if [
+                UIA_ListItemControlTypeId,
+                UIA_DataItemControlTypeId,
+                UIA_TreeItemControlTypeId,
+            ]
+            .contains(&kind)
+            {
+                if rows.len() < LIMIT {
+                    rows.push(target);
+                }
+            } else if occupied.insert(point) {
+                targets.push(target);
+            }
+        }
+        let actions = targets.len();
+        for row in rows {
+            if targets.len() == LIMIT {
+                break;
+            }
+            if !targets[..actions]
+                .iter()
+                .any(|a| represented_by_child(row.rect, a.rect))
+                && occupied.insert(row.point)
+            {
+                targets.push(row);
+            }
         }
         columns.append(bounds, &mut panes);
         for p in panes {
             let (x, y) = p.area.anchor(bounds);
             if (s.x..s.x + s.width).contains(&x)
                 && (s.y..s.y + s.height).contains(&y)
-                && !areas.iter().any(|(point, a): &HintPoint| {
-                    *point == (x, y) || a.is_some_and(|a| a.matches(p.area))
+                && !areas.iter().any(|hint: &HintPoint| {
+                    hint.point == (x, y) || hint.area.is_some_and(|a| a.matches(p.area))
                 })
             {
-                areas.push(((x, y), Some(p.area)));
+                areas.push(HintPoint {
+                    point: (x, y),
+                    area: Some(p.area),
+                    rect: None,
+                });
             }
         }
         targets.sort_by_key(|t| (t.point.1, t.point.0));
-        areas.sort_by_key(|((x, y), _)| (*y, *x));
+        areas.sort_by_key(|h| (h.point.1, h.point.0));
         areas.truncate(LIMIT);
         let offset = areas.len();
-        areas.extend(targets.iter().take(LIMIT - offset).map(|t| (t.point, None)));
+        areas.extend(targets.iter().take(LIMIT - offset).map(|t| HintPoint {
+            point: t.point,
+            area: None,
+            rect: Some(t.rect),
+        }));
         #[cfg(test)]
         if view.revision < 3 {
             println!(
@@ -304,7 +393,203 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
     }
 }
 
-fn activate(view: View, t: &Target) -> Result<()> {
+#[test]
+fn chat_buttons_win_over_row_wrappers_and_avoid_sticky_headers() {
+    let row = RECT {
+        left: 10,
+        right: 386,
+        top: 127,
+        bottom: 167,
+    };
+    let button = RECT { bottom: 165, ..row };
+    let header = RECT {
+        top: 112,
+        bottom: 150,
+        ..row
+    };
+    assert!(represented_by_child(row, button));
+    assert!(represented_by_child(button, button));
+    assert!(represented_by_child(RECT { bottom: 430, ..row }, button));
+    assert!(!represented_by_child(
+        row,
+        RECT {
+            left: 350,
+            right: 376,
+            top: 133,
+            bottom: 159
+        }
+    ));
+    assert!(!represented_by_child(row, header));
+    assert_eq!(exposed_center(button, [header].into_iter()), (198, 157));
+    assert_eq!(
+        exposed_center(
+            RECT {
+                top: 597,
+                bottom: 635,
+                ..button
+            },
+            [header].into_iter()
+        ),
+        (198, 616)
+    );
+}
+
+#[test]
+#[ignore = "read-only sidebar hit test on a foreground Codex window"]
+fn verify_sidebar_hits() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let window: usize = std::env::var("KEYRA_BENCH_HWND").unwrap().parse().unwrap();
+        assert_eq!(GetForegroundWindow() as usize, window);
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        let api: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let bounds = scroll::bounds(window).unwrap();
+        let screen = Region {
+            x: bounds.left,
+            y: bounds.top,
+            width: bounds.right - bounds.left,
+            height: bounds.bottom - bounds.top,
+        };
+        let snapshot = scan(
+            &api,
+            View {
+                window,
+                screen,
+                bounds,
+                pid: 0,
+                revision: 4,
+            },
+        )
+        .unwrap();
+        let mut count = 0;
+        let mut missed = 0;
+        for t in &snapshot.targets {
+            let w = t.rect.right - t.rect.left;
+            let h = t.rect.bottom - t.rect.top;
+            if t.rect.left - bounds.left < 100 && (250..=410).contains(&w) && (25..=50).contains(&h)
+            {
+                count += 1;
+                if !hit_matches(&api, t).unwrap_or(false) {
+                    missed += 1;
+                    println!("missed {:?}", t.point);
+                }
+            }
+        }
+        println!("sidebar targets={count}, missed={missed}");
+        assert_eq!(GetForegroundWindow() as usize, window);
+        drop((snapshot, api));
+        CoUninitialize();
+        assert!(count > 0);
+        assert_eq!(missed, 0);
+    }
+}
+
+#[test]
+#[ignore = "needs two overlapping test buttons in the Keyra test fixture"]
+fn verify_fixture() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        let api: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let element = |key: &str| {
+            let h = std::env::var(key).unwrap().parse::<usize>().unwrap();
+            api.ElementFromHandle(HWND(h as _)).unwrap()
+        };
+        for (key, expected) in [("KEYRA_TEST_TOP", true), ("KEYRA_TEST_BELOW", false)] {
+            let element = element(key);
+            let rect = element.CurrentBoundingRectangle().unwrap();
+            let point = (
+                rect.left.midpoint(rect.right),
+                rect.top.midpoint(rect.bottom),
+            );
+            assert_eq!(
+                hit_matches(
+                    &api,
+                    &Target {
+                        element,
+                        rect,
+                        point,
+                        edit: false
+                    }
+                )
+                .unwrap(),
+                expected
+            );
+        }
+        drop(api);
+        CoUninitialize();
+    }
+}
+
+#[test]
+#[ignore = "requires a long edit control in the Keyra test fixture"]
+fn verify_fixture_preview() {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        let api: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let hwnd = std::env::var("KEYRA_TEST_EDIT")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let edit = api.ElementFromHandle(HWND(hwnd as _)).unwrap();
+        let pattern = edit
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .unwrap();
+        let range = pattern.DocumentRange().unwrap();
+        let mut timings = [[0u128; 9]; 2];
+        for i in 0..9 {
+            let now = std::time::Instant::now();
+            std::hint::black_box(crate::text::sample(&range).unwrap());
+            timings[0][i] = now.elapsed().as_micros();
+            let now = std::time::Instant::now();
+            std::hint::black_box(range.GetText(1_000_001).unwrap().to_string());
+            timings[1][i] = now.elapsed().as_micros();
+        }
+        for times in &mut timings {
+            times.sort_unstable();
+        }
+        println!("median us sample={} full={}", timings[0][4], timings[1][4]);
+        let start = std::time::Instant::now();
+        let sample = crate::text::sample(&range).unwrap();
+        let preview_elapsed = start.elapsed();
+        let start = std::time::Instant::now();
+        let full = range.GetText(1_000_001).unwrap();
+        println!(
+            "preview={preview_elapsed:?} full={:?} units={}",
+            start.elapsed(),
+            full.len()
+        );
+        assert!(full.len() > 100_000);
+        assert!(sample.len() == 128 && sample.starts_with("START") && !sample.contains("END"));
+        drop((edit, pattern, range, api));
+        CoUninitialize();
+    }
+}
+
+// A label or icon inside a button can be the deepest hit. Accept its
+// ancestors, but never cross another actionable control on the way up.
+fn hit_matches(api: &IUIAutomation, t: &Target) -> Result<bool> {
+    unsafe {
+        let (x, y) = t.point;
+        let mut hit = api.ElementFromPoint(windows::Win32::Foundation::POINT { x, y })?;
+        let walker = api.RawViewWalker()?;
+        for _ in 0..16 {
+            if api.CompareElements(&hit, &t.element)?.as_bool() {
+                return Ok(true);
+            }
+            if clickable(hit.CurrentControlType()?) {
+                return Ok(false);
+            }
+            hit = walker.GetParentElement(&hit)?;
+        }
+        Ok(false)
+    }
+}
+
+fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<()> {
     let hwnd = HWND(view.window as _);
     unsafe {
         if scroll::bounds(view.window) != Some(view.bounds) {
@@ -314,6 +599,7 @@ fn activate(view: View, t: &Target) -> Result<()> {
         if t.element.CurrentBoundingRectangle()? != t.rect
             || !t.element.CurrentIsEnabled()?.as_bool()
             || t.element.CurrentIsOffscreen()?.as_bool()
+            || !hit_matches(api, t)?
             || GetForegroundWindow() != hwnd.0
             || GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != hwnd.0
         {

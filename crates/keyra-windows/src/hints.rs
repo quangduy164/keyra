@@ -1,5 +1,8 @@
 use crate::scroll::{Area, Router};
-use crate::{automation, overlay::Overlay};
+use crate::{
+    automation,
+    overlay::{BadgeKind, Overlay},
+};
 use keyra_core::hints::labels;
 use std::{
     sync::{
@@ -192,6 +195,20 @@ impl Pending {
     }
 }
 
+fn badge_offsets(rect: Option<windows::Win32::Foundation::RECT>) -> [(i32, i32); 5] {
+    // A vertical shift of 23px already crosses the edge of a 38px chat
+    // row. Keep the label on that row, away from trailing action buttons.
+    if let Some(r) = rect {
+        let w = r.right.saturating_sub(r.left);
+        let h = r.bottom.saturating_sub(r.top);
+        if w >= 100 && w >= h.saturating_mul(2) {
+            let offset = (w / 2 - 16).min(80);
+            return [(0, 0), (-34, 0), (34, 0), (-offset, 0), (offset, 0)];
+        }
+    }
+    [(0, 0), (0, 23), (0, -23), (47, 0), (-47, 0)]
+}
+
 pub struct Hints {
     owner: HWND,
     target: HWND,
@@ -274,9 +291,9 @@ impl Hints {
                     self.show_loading_at = None;
                     self.overlay.display(vec![(
                         self.overlay.screen().width / 2,
-                        36,
+                        self.overlay.screen().height - 84,
                         "Đang tìm mục…    Esc: hủy".into(),
-                        false,
+                        BadgeKind::Message,
                     )]);
                 }
                 return true;
@@ -293,16 +310,18 @@ impl Hints {
             self.deadline = Instant::now() + Duration::from_millis(1500);
             self.overlay.display(vec![(
                 s.width / 2,
-                36,
+                s.height - 84,
                 "Không có nhãn · Chọn Mouse trong menu".into(),
-                false,
+                BadgeKind::Message,
             )]);
         } else {
             let codes = labels(points.len());
-            for (((x, y), area), code) in points.into_iter().zip(codes) {
+            for (hint, code) in points.into_iter().zip(codes) {
+                let (x, y) = hint.point;
+                let area = hint.area;
                 let x = (x - s.x).clamp(24, s.width - 24);
                 let y = (y - s.y).clamp(12, s.height - 12);
-                let (x, y) = [(0, 0), (0, 23), (0, -23), (47, 0), (-47, 0)]
+                let (x, y) = badge_offsets(hint.rect)
                     .into_iter()
                     .map(|(dx, dy)| (x + dx, y + dy))
                     .find(|&(a, b)| {
@@ -335,14 +354,14 @@ impl Hints {
                 .iter()
                 .filter_map(|(x, y, label, area)| {
                     label.strip_prefix(&self.prefix).map(|suffix| {
-                        let text = match area {
+                        let (text, kind) = match area {
                             Some(a) if self.pinned.is_some_and(|p| p.matches(*a)) => {
-                                format!("{suffix} ✓")
+                                (format!("{suffix} ✓"), BadgeKind::Pinned)
                             }
-                            Some(_) => format!("{suffix} ↕"),
-                            None => suffix.into(),
+                            Some(_) => (format!("{suffix} ↕"), BadgeKind::Scroll),
+                            None => (suffix.into(), BadgeKind::Click),
                         };
-                        (*x, *y, text, area.is_some())
+                        (*x, *y, text, kind)
                     })
                 })
                 .collect(),
@@ -376,6 +395,8 @@ impl Hints {
             if let Some(area) = self.badges[i].3 {
                 router.toggle(self.target as usize, area);
             } else {
+                // Remove our own window before the worker hit-tests the point.
+                self.overlay.hide();
                 let _ = self.select.send(i);
             }
             return false;

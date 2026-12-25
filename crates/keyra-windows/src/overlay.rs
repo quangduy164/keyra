@@ -1,4 +1,4 @@
-use super::wide;
+use super::{ui::*, wide};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     pub x: i32,
@@ -21,7 +21,13 @@ const CLEAR: u32 = 0x00010101;
 const VIOLET: u32 = 0x00e84377;
 const WHITE: u32 = 0xffffff;
 
-pub type Badge = (i32, i32, String, bool);
+pub enum BadgeKind {
+    Click,
+    Scroll,
+    Pinned,
+    Message,
+}
+pub type Badge = (i32, i32, String, BadgeKind);
 thread_local! {
     static BADGES: std::cell::RefCell<Vec<Badge>> = const {std::cell::RefCell::new(Vec::new())};
 }
@@ -47,6 +53,12 @@ impl Overlay {
     pub fn display(&self, badges: Vec<Badge>) {
         BADGES.with(|items| *items.borrow_mut() = badges);
         self.refresh();
+    }
+
+    pub fn hide(&self) {
+        unsafe {
+            ShowWindow(self.hwnd, SW_HIDE);
+        }
     }
 
     pub fn monitor() -> Option<MONITORINFO> {
@@ -75,22 +87,25 @@ impl Overlay {
             if matches!(kind, 2 | 3) {
                 let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(GetForegroundWindow())
                     .max(96) as i32;
-                let width = if kind == 2 { 520 } else { 640 } * dpi / 96;
+                let base = if kind == 3 {
+                    640
+                } else if crate::keyboard::extended() {
+                    520
+                } else {
+                    512
+                };
+                let width = (base * dpi / 96).min(info.rcWork.right - info.rcWork.left - 16);
                 let height = if kind == 3 {
                     46
                 } else if crate::keyboard::extended() {
                     326
                 } else {
-                    256
-                } * dpi
-                    / 96;
+                    138
+                } * width
+                    / base;
                 region = Region {
-                    x: (r.left + r.right - width) / 2,
-                    y: if kind == 2 {
-                        (r.top + r.bottom - height) / 2
-                    } else {
-                        info.rcWork.bottom - height - 20
-                    },
+                    x: (info.rcWork.left + info.rcWork.right - width) / 2,
+                    y: info.rcWork.bottom - height - 20,
                     width,
                     height,
                 };
@@ -188,7 +203,16 @@ impl Drop for Overlay {
 }
 
 fn panel_paint(dc: HDC, r: Region, mouse: bool) {
-    let scale = |v: i32| v * r.width / if mouse { 640 } else { 520 };
+    let scale = |v: i32| {
+        v * r.width
+            / if mouse {
+                640
+            } else if crate::keyboard::extended() {
+                520
+            } else {
+                512
+            }
+    };
     let rect = |x, y, w, h| RECT {
         left: r.x + scale(x),
         top: r.y + scale(y),
@@ -217,7 +241,7 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
             0,
             4,
             0,
-            w!("Segoe UI"),
+            w!("Inter"),
         );
         let old = SelectObject(dc, font);
         let text = |s: &str, mut bounds: RECT, color, align| {
@@ -230,60 +254,51 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
                 DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | align,
             );
         };
-        let accent = 0x00ffbdc4;
+        let accent = ACCENT;
         let (width, height) = if mouse {
             (640, 46)
         } else if crate::keyboard::extended() {
             (520, 326)
         } else {
-            (520, 256)
+            (512, 138)
         };
-        fill(rect(0, 0, width, height), 0x00221b19);
-        fill(rect(0, 0, 4, height), VIOLET);
+        rounded(dc, rect(0, 0, width, height), scale(16), BG, BORDER);
         if mouse {
             text("MOUSE", rect(16, 0, 66, 46), accent, DT_LEFT);
             text(
                 "WASD  Di chuyển    Q / E  Click    Space  Kéo    Shift / Ctrl  Tốc độ    Esc  Thoát",
                 rect(82, 0, 553, 46),
-                WHITE,
+                FG,
                 DT_LEFT,
             );
         } else if !crate::keyboard::extended() {
+            text("Giữ Caps và nhấn", rect(22, 10, 230, 32), FG, DT_LEFT);
             text(
-                "KEYRA    /    VẪN GIỮ CAPS LOCK VÀ NHẤN PHÍM",
-                rect(24, 0, 470, 48),
-                accent,
-                DT_LEFT,
+                "Caps + H   Bật/tắt Hyper",
+                rect(259, 10, 231, 32),
+                MUTED,
+                DT_RIGHT,
             );
             for (i, (key, label)) in [
-                ("W A S D", "Phím mũi tên ↑  ←  ↓  →"),
-                ("↑ / ↓", "Cuộn lên / xuống"),
-                ("F", "Hiện nhãn · Vàng: click · Tím: ghim vùng cuộn"),
-                ("V", "Chọn văn bản · Enter để sao chép"),
+                ("W A S D", "Phím mũi tên"),
+                ("↑  ↓", "Cuộn"),
+                ("F", "Chọn theo nhãn"),
+                ("V", "Chọn và sao chép"),
             ]
             .iter()
             .enumerate()
             {
-                let y = 48 + i as i32 * 38;
-                fill(rect(24, y, 76, 30), 0x00433432);
-                text(key, rect(24, y, 76, 30), accent, DT_CENTER);
-                text(label, rect(118, y, 360, 30), WHITE, DT_LEFT);
+                let x = 22 + (i as i32 % 2) * 237;
+                let y = 54 + (i as i32 / 2) * 35;
+                let bounds = rect(x, y, 66, 24);
+                rounded(dc, bounds, scale(5), KEY, BORDER);
+                text(key, bounds, ACCENT, DT_CENTER);
+                text(label, rect(x + 78, y, 150, 24), FG, DT_LEFT);
             }
-            text(
-                "Alt + Space: tìm kiếm   ·   Menu chuột: biểu tượng K",
-                rect(24, 206, 472, 42),
-                accent,
-                DT_LEFT,
-            );
         } else {
             text("KEYRA    /    HYPER", rect(24, 0, 200, 56), accent, DT_LEFT);
-            text(
-                "Giữ Caps Lock + phím",
-                rect(220, 0, 276, 56),
-                WHITE,
-                DT_RIGHT,
-            );
-            fill(rect(24, 55, 472, 1), 0x00433636);
+            text("Giữ Caps Lock + phím", rect(220, 0, 276, 56), FG, DT_RIGHT);
+            fill(rect(24, 55, 472, 1), LINE);
             for (i, (key, label)) in [
                 ("WASD", "Phím mũi tên"),
                 ("↑ / ↓", "Cuộn lên / xuống"),
@@ -299,11 +314,11 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
             {
                 let x = 24 + (i as i32 / 4) * 244;
                 let y = 72 + (i as i32 % 4) * 49;
-                fill(rect(x, y, 76, 32), 0x00433432);
+                fill(rect(x, y, 76, 32), KEY);
                 text(key, rect(x, y, 76, 32), accent, DT_CENTER);
-                text(label, rect(x + 86, y, 148, 32), WHITE, DT_LEFT);
+                text(label, rect(x + 86, y, 148, 32), FG, DT_LEFT);
             }
-            fill(rect(24, 270, 472, 1), 0x00433636);
+            fill(rect(24, 270, 472, 1), LINE);
             text(
                 "Thả Caps Lock để đóng",
                 rect(24, 270, 210, 56),
@@ -311,9 +326,9 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
                 DT_LEFT,
             );
             text(
-                "Ctrl + Alt + Backspace   Tắt Hyper",
+                "Caps + H   Bật/tắt Hyper",
                 rect(234, 270, 262, 56),
-                WHITE,
+                FG,
                 DT_RIGHT,
             );
         }
@@ -366,29 +381,65 @@ unsafe extern "system" fn paint(
             return 0;
         }
         if kind == 1 {
+            let f = CreateFontW(
+                -14,
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                w!("Inter SemiBold"),
+            );
+            let old = SelectObject(dc, f);
             BADGES.with(|items| {
-                for (x, y, text, scroll) in items.borrow().iter() {
-                    SetTextColor(dc, if *scroll { WHITE } else { 0x00231b19 });
-                    SetDCBrushColor(dc, if *scroll { VIOLET } else { 0x006de7ff });
-                    let width = if *scroll {
-                        46
-                    } else if text.len() > 2 {
-                        540.min(region.width)
-                    } else {
-                        30
+                for (x, y, text, kind) in items.borrow().iter() {
+                    let label = wide(text);
+                    let (width, bg, fg) = match kind {
+                        BadgeKind::Click => (30, 0x86e6ff, FG),
+                        BadgeKind::Scroll => (46, VIOLET, WHITE),
+                        BadgeKind::Pinned => (46, MINT, FG),
+                        BadgeKind::Message => {
+                            let mut size = windows_sys::Win32::Foundation::SIZE::default();
+                            GetTextExtentPoint32W(
+                                dc,
+                                label.as_ptr(),
+                                label.len() as i32 - 1,
+                                &mut size,
+                            );
+                            ((size.cx + 30).min(region.width), BG, FG)
+                        }
                     };
                     let mut badge = rect(x + PAD - width / 2, y + PAD - 11, width, 22);
-                    FillRect(dc, &badge, brush);
-                    FrameRect(dc, &badge, GetStockObject(BLACK_BRUSH));
+                    rounded(
+                        dc,
+                        badge,
+                        5,
+                        bg,
+                        if matches!(kind, BadgeKind::Message) {
+                            BORDER
+                        } else {
+                            FG
+                        },
+                    );
+                    SetTextColor(dc, fg);
                     DrawTextW(
                         dc,
-                        wide(text).as_ptr(),
+                        label.as_ptr(),
                         -1,
                         &mut badge,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
                     );
                 }
             });
+            SelectObject(dc, old);
+            DeleteObject(f);
         }
         EndPaint(hwnd, &ps);
         0

@@ -1,5 +1,6 @@
 //! Enumerate launchable apps through the Shell and combine them with
 //! explicitly selected files. All COM objects stay on the background thread.
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::{
     cmp::Reverse,
     collections::BTreeMap,
@@ -22,6 +23,7 @@ pub struct Entry {
     pub target: String,
     pub app: bool,
     pub executable: Option<String>,
+    pub logo: Option<PathBuf>,
 }
 pub type Item = std::sync::Arc<Entry>;
 
@@ -69,41 +71,58 @@ impl Entry {
             target,
             app,
             executable,
+            logo: None,
         })
     }
-    fn score(&self, q: &str) -> Option<u8> {
+    fn score(
+        &self,
+        q: &str,
+        needle: Utf32Str<'_>,
+        matcher: &mut Matcher,
+        buf: &mut Vec<char>,
+        indices: &mut Vec<u32>,
+    ) -> Option<(u8, i64)> {
         let lower = self.lower.as_str();
-        let score = if lower == q {
+        let code_alias = self.app
+            && lower == "visual studio code"
+            && ("vs code".starts_with(q) || "vscode".starts_with(q));
+        let class = if lower == q {
             0
-        } else if lower.starts_with(q) {
+        } else if lower.starts_with(q) || code_alias {
             1
+        } else if self.app && self.initials.starts_with(q) {
+            2
         } else if lower
             .split(|c: char| !c.is_alphanumeric())
             .any(|s| s.starts_with(q))
         {
-            2
-        } else if lower.contains(q) {
             3
+        } else if lower.contains(q) {
+            4
         } else if q.contains(char::is_whitespace) && q.split_whitespace().all(|s| lower.contains(s))
         {
-            4
-        } else if self.app && self.initials.starts_with(q) {
             5
-        } else if self.app && q.chars().count() >= 2 {
-            let mut chars = lower.chars();
-            if !q.chars().all(|ch| chars.any(|c| c == ch)) {
-                return None;
-            }
-            6
+        } else if needle.len() >= 2 {
+            // A boundary bonus alone can favor "slow-long-key" over "Slack"
+            // for "slk". Prefer compact matches even within long titles.
+            indices.clear();
+            let quality = matcher.fuzzy_indices(Utf32Str::new(lower, buf), needle, indices)?;
+            let gaps = indices.last()? - indices.first()? + 1 - indices.len() as u32;
+            return Some((6, i64::from(quality) - 2 * i64::from(gaps)));
         } else {
             return None;
         };
-        Some(score)
+        Some((class, 0))
     }
 }
-// One decaying count per app ID or explicitly selected file.
+
+type Counts = BTreeMap<String, (u64, f64)>;
+
 #[derive(Default)]
-pub struct Usage(BTreeMap<String, (u64, f64)>);
+pub struct Usage {
+    global: Counts,
+    queries: BTreeMap<String, Counts>,
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -114,91 +133,180 @@ fn now() -> u64 {
 
 impl Usage {
     const WEEK: u64 = 7 * 24 * 3600;
+    const LIMIT: usize = 512;
 
+    // Three columns are the original global counts. Only completed searches
+    // have a fourth column. A single atomic rename keeps the two in sync.
     fn parse(body: &str) -> Self {
-        Self(
-            body.lines()
-                .filter_map(|line| {
-                    let mut parts = line.splitn(3, '\t');
-                    let at = parts.next()?.parse().ok()?;
-                    let score = parts.next()?.parse::<f64>().ok()?;
-                    let id = parts.next()?;
-                    (score.is_finite() && score > 0. && !id.is_empty())
-                        .then(|| (id.to_owned(), (at, score)))
-                })
-                .collect(),
-        )
+        let mut usage = Self::default();
+        for line in body.lines() {
+            let mut fields = line.split('\t');
+            let (Some(at), Some(score), Some(id)) = (
+                fields.next().and_then(|s| s.parse().ok()),
+                fields.next().and_then(|s| s.parse::<f64>().ok()),
+                fields.next(),
+            ) else {
+                continue;
+            };
+            if !score.is_finite() || score <= 0. || id.is_empty() {
+                continue;
+            }
+            match fields.next() {
+                None => {
+                    usage.global.insert(id.to_owned(), (at, score));
+                }
+                Some(q) if !q.is_empty() && fields.next().is_none() => {
+                    usage
+                        .queries
+                        .entry(q.to_owned())
+                        .or_default()
+                        .insert(id.to_owned(), (at, score));
+                }
+                _ => {}
+            }
+        }
+        usage.trim_history();
+        usage
     }
+
     pub fn load() -> Self {
-        list_path()
-            .and_then(|p| fs::read_to_string(p.with_file_name("usage.tsv")))
+        data_path("usage.tsv")
+            .and_then(fs::read_to_string)
             .map(|body| Self::parse(&body))
             .unwrap_or_default()
     }
-    fn weight(&self, item: &Item, time: u64) -> f64 {
-        self.0.get(&item.target).map_or(0., |&(at, score)| {
+
+    fn weight(counts: &Counts, item: &Item, time: u64) -> f64 {
+        counts.get(&item.target).map_or(0., |&(at, score)| {
             score * 0.5_f64.powf(time.saturating_sub(at) as f64 / Self::WEEK as f64)
         })
     }
-    pub fn label(&self, item: &Item) -> &'static str {
-        let score = self.weight(item, now());
-        if score >= 1.5 {
-            "Hay dùng"
-        } else if score >= 0.25 {
-            "Gần đây"
-        } else if !item.app {
-            ""
-        } else {
-            "Ứng dụng"
-        }
+    fn increment(counts: &mut Counts, item: &Item, time: u64) {
+        let score = Self::weight(counts, item, time) + 1.;
+        counts.insert(item.target.clone(), (time, score));
     }
     fn add(&mut self, item: &Item, time: u64) {
-        let score = self.weight(item, time) + 1.;
-        self.0.insert(item.target.clone(), (time, score));
+        Self::increment(&mut self.global, item, time);
+    }
+
+    fn trim_history(&mut self) {
+        let mut recent: Vec<_> = self
+            .queries
+            .iter()
+            .flat_map(|(q, counts)| counts.iter().map(move |(id, (at, _))| (*at, q, id)))
+            .collect();
+        if recent.len() <= Self::LIMIT {
+            return;
+        }
+        recent.sort_unstable();
+        let remove: Vec<_> = recent
+            .iter()
+            .take(recent.len() - Self::LIMIT)
+            .map(|(_, q, id)| ((*q).clone(), (*id).clone()))
+            .collect();
+        for (q, id) in remove {
+            if let Some(counts) = self.queries.get_mut(&q) {
+                counts.remove(&id);
+            }
+        }
+        self.queries.retain(|_, c| !c.is_empty());
+    }
+
+    fn remove(&mut self, target: &str) {
+        self.global.remove(target);
+        self.queries.retain(|_, counts| {
+            counts.remove(target);
+            !counts.is_empty()
+        });
     }
     pub fn forget(&mut self, target: &str) {
-        if self.0.remove(target).is_some() {
-            self.persist();
+        self.remove(target);
+        self.persist();
+    }
+    fn learn(&mut self, item: &Item, query: &str, time: u64) {
+        self.add(item, time);
+        let q = fold(query.trim());
+        if !q.is_empty() && !q.contains(['\n', '\r', '\t']) {
+            Self::increment(self.queries.entry(q).or_default(), item, time);
+            self.trim_history();
         }
     }
-    pub fn record(&mut self, item: &Item) {
+    pub fn record(&mut self, item: &Item, query: &str) {
         if item.target.contains(['\n', '\r', '\t']) {
             return;
         }
-        self.add(item, now());
+        self.learn(item, query, now());
         self.persist();
     }
+    fn serialize(&self) -> String {
+        use std::fmt::Write;
+        let mut body = String::new();
+        for (id, (at, score)) in &self.global {
+            let _ = writeln!(body, "{at}\t{score}\t{id}");
+        }
+        for (q, counts) in &self.queries {
+            for (id, (at, score)) in counts {
+                let _ = writeln!(body, "{at}\t{score}\t{id}\t{q}");
+            }
+        }
+        body
+    }
     fn persist(&self) {
-        let body = self
-            .0
-            .iter()
-            .map(|(id, (at, score))| format!("{at}\t{score}\t{id}\n"))
-            .collect::<String>();
-        if let Ok(path) = list_path() {
-            let _ = write_list(path.with_file_name("usage.tsv"), body);
+        if let Ok(path) = data_path("usage.tsv") {
+            let _ = write_list(path, self.serialize());
         }
     }
+}
+
+// Reuse Nucleo's scoring workspace across keystrokes. Both inputs already
+// use Keyra's Vietnamese folding, so Nucleo must not normalize them again.
+thread_local! {
+    static MATCHER: std::cell::RefCell<Matcher> = std::cell::RefCell::new({
+        let mut config = Config::DEFAULT;
+        config.normalize = false;
+        config.ignore_case = false;
+        config.prefer_prefix = true;
+        Matcher::new(config)
+    });
 }
 
 pub fn rank(apps: &[Item], files: &[Item], query: &str, usage: &Usage) -> Vec<Item> {
     let query = query.trim();
     let q = fold(query);
     let time = now();
-    let mut rows: Vec<_> = apps
-        .iter()
-        .chain(files)
-        .filter_map(|item| item.score(&q).map(|s| (s, item)))
-        .collect();
-    rows.sort_by_cached_key(|(s, i)| {
-        let weight = usage.weight(i, time);
-        // A used word prefix ("ch" in Google Chrome) competes with name
-        // prefixes, but never outranks a full name or promotes a weak fuzzy hit.
-        let tier = if *s == 2 && weight >= 0.25 { 1 } else { *s };
+    let learned = usage.queries.get(&q);
+    let mut buf = Vec::new();
+    let needle = Utf32Str::new(&q, &mut buf);
+    let mut scratch = Vec::new();
+    let mut indices = Vec::new();
+    let mut rows: Vec<_> = MATCHER.with_borrow_mut(|matcher| {
+        apps.iter()
+            .chain(files)
+            .filter_map(|item| {
+                item.score(&q, needle, matcher, &mut scratch, &mut indices)
+                    .map(|s| (s, item))
+            })
+            .collect()
+    });
+    rows.sort_by_cached_key(|&((class, quality), i)| {
+        let weight = Usage::weight(&usage.global, i, time);
+        let affinity = learned.map_or(0., |counts| Usage::weight(counts, i, time));
+        // One accidental selection cannot displace a stronger match. Repeated
+        // choices may cross match classes but never outrank an exact name.
+        let promoted = affinity >= 1.25;
         (
-            tier,
-            *s == 0 && i.name.to_lowercase() != query.to_lowercase(),
+            if class == 0 {
+                0
+            } else if promoted {
+                1
+            } else {
+                class + 1
+            },
+            class == 0 && i.name.to_lowercase() != query.to_lowercase(),
+            Reverse((affinity * 10000.) as u64),
+            class,
+            Reverse(quality),
             Reverse((weight * 10000.) as u64),
-            *s,
             !i.app,
             if q.is_empty() { 0 } else { i.name.len() },
             i.lower.as_str(),
@@ -281,12 +389,26 @@ fn apps() -> Result<Vec<Item>> {
             .ok()
             .and_then(string)
             .filter(|p| Path::new(p).is_absolute() && p.to_ascii_lowercase().ends_with(".exe"));
-            out.push(Entry::indexed(
-                name,
-                format!("shell:AppsFolder\\{id}"),
-                true,
-                executable,
-            ));
+            let mut entry =
+                Entry::indexed(name, format!("shell:AppsFolder\\{id}"), true, executable);
+            if id.contains('!') {
+                let property = |key: &str| {
+                    call(&item, "ExtendedProperty", &mut [key.into()])
+                        .ok()
+                        .and_then(string)
+                };
+                if let Some(root) = property("System.AppUserModel.PackageInstallPath")
+                    && Path::new(&root).is_absolute()
+                    && let Some(logo) = property("System.Tile.SmallLogoPath")
+                    && !logo.is_empty()
+                    && Path::new(&logo)
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    std::sync::Arc::make_mut(&mut entry).logo = Some(Path::new(&root).join(logo));
+                }
+            }
+            out.push(entry);
         }
     }
     Ok(out)
@@ -304,9 +426,25 @@ pub fn file(path: &Path) -> Option<Item> {
     ))
 }
 
-fn list_path() -> io::Result<PathBuf> {
+fn data_path(name: &str) -> io::Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
-    Ok(PathBuf::from(base).join("Keyra").join("files.txt"))
+    Ok(PathBuf::from(base).join("Keyra").join(name))
+}
+
+fn list_path() -> io::Result<PathBuf> {
+    data_path("files.txt")
+}
+
+pub fn load_hyper() -> Option<bool> {
+    fs::read_to_string(data_path("hyper.txt").ok()?)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+pub fn save_hyper(enabled: bool) -> io::Result<()> {
+    write_list(data_path("hyper.txt")?, enabled.to_string())
 }
 
 pub fn load() -> io::Result<Vec<Item>> {
@@ -354,7 +492,16 @@ pub fn status(item: &Item) -> Status {
     }
 }
 
+pub struct OpenRequest {
+    pub item: Item,
+    pub query: String,
+    pub cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 pub struct Search {
+    pub icons: Receiver<Vec<(String, Option<crate::ui::Icon>)>>,
+    pub load_icons: Sender<(u32, Vec<Item>)>,
+    pub resolve: Sender<OpenRequest>,
+    pub resolved: Receiver<(OpenRequest, Option<usize>)>,
     pub inspect: Sender<Vec<Item>>,
     pub states: Receiver<Vec<(String, Status)>>,
     pub refresh: Sender<()>,
@@ -362,28 +509,126 @@ pub struct Search {
 }
 impl Search {
     pub fn new(window: usize) -> Self {
-        let (inspect, requests) = mpsc::channel::<Vec<Item>>();
-        let (updates, states) = mpsc::channel();
-        // Never check disk paths or inspect other processes in the paint callback.
+        let (load_icons, jobs) = mpsc::channel::<(u32, Vec<Item>)>();
+        let (ready, icons) = mpsc::channel();
         let _ = std::thread::Builder::new()
-            .name("keyra-status".into())
+            .name("keyra-icons".into())
             .spawn(move || {
-                while let Ok(mut batch) = requests.recv() {
-                    while let Ok(newer) = requests.recv_timeout(Duration::from_millis(45)) {
-                        batch = newer;
+                use crate::ui::Icon;
+                unsafe {
+                    if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                        return;
                     }
-                    if batch.is_empty() {
-                        continue;
+                }
+                while let Ok(batch) = jobs.recv() {
+                    let (side, batch) = jobs.try_iter().last().unwrap_or(batch);
+                    let mut result = Vec::new();
+                    for item in batch {
+                        let key = Icon::key(&item, side);
+                        if !result.iter().any(|(k, _)| *k == key) {
+                            result.push((key, Icon::load(&item, side)));
+                        }
                     }
-                    let values = batch
-                        .iter()
-                        .map(|i| (i.target.clone(), status(i)))
-                        .collect();
-                    if updates.send(values).is_err() {
+                    if ready.send(result).is_err() {
                         break;
                     }
                     unsafe {
-                        PostMessageW(window as _, super::launcher::STATUS, 0, 0);
+                        PostMessageW(window as _, super::launcher::ICONS, 0, 0);
+                    }
+                }
+                unsafe {
+                    CoUninitialize();
+                }
+            });
+        let (inspect, requests) = mpsc::channel::<Vec<Item>>();
+        let (updates, states) = mpsc::channel();
+        let (resolve, opens) = mpsc::channel::<OpenRequest>();
+        let (done, resolved) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("keyra-documents".into())
+            .spawn(move || unsafe {
+                if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                    return;
+                }
+                while let Ok(request) = opens.recv() {
+                    let active = || {
+                        !request.cancelled.load(std::sync::atomic::Ordering::Acquire)
+                            && windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                                as usize
+                                == window
+                    };
+                    if !active() {
+                        continue;
+                    }
+                    let found =
+                        crate::documents::Documents::scan().find(&request.item, Some(&active));
+                    if done.send((request, found)).is_err() {
+                        break;
+                    }
+                    PostMessageW(window as _, super::launcher::RESOLVED, 0, 0);
+                }
+                CoUninitialize();
+            });
+        // Refresh only the visible batch; an empty batch suspends all polling.
+        let _ = std::thread::Builder::new()
+            .name("keyra-status".into())
+            .spawn(move || {
+                let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+                let mut batch: Vec<Item> = vec![];
+                let mut previous = vec![];
+                loop {
+                    let request = if batch.is_empty() {
+                        requests.recv().ok()
+                    } else {
+                        match requests.recv_timeout(Duration::from_secs(2)) {
+                            Ok(items) => Some(items),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(_) => break,
+                        }
+                    };
+                    if let Some(items) = request {
+                        batch = items;
+                        while let Ok(newer) = requests.recv_timeout(Duration::from_millis(45)) {
+                            batch = newer;
+                        }
+                        previous.clear();
+                        if batch.is_empty() {
+                            continue;
+                        }
+                    } else if batch.is_empty() {
+                        break;
+                    }
+                    let mut docs = None;
+                    let values: Vec<_> = batch
+                        .iter()
+                        .map(|i| {
+                            let mut state = status(i);
+                            if com
+                                && !i.app
+                                && state == Status::Available
+                                && docs
+                                    .get_or_insert_with(crate::documents::Documents::scan)
+                                    .find(i, None)
+                                    .is_some()
+                            {
+                                state = Status::Open;
+                            }
+                            (i.target.clone(), state)
+                        })
+                        .collect();
+                    if previous != values {
+                        previous = values.clone();
+                        if updates.send(values).is_err() {
+                            break;
+                        }
+                        unsafe {
+                            PostMessageW(window as _, super::launcher::STATUS, 0, 0);
+                        }
+                    }
+                }
+                if com {
+                    unsafe {
+                        CoUninitialize();
                     }
                 }
             });
@@ -423,10 +668,14 @@ impl Search {
                 }
             });
         Self {
+            icons,
+            load_icons,
             refresh,
             results,
             inspect,
             states,
+            resolve,
+            resolved,
         }
     }
 }
@@ -434,6 +683,23 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "desktop integration: refresh while launcher results stay unchanged"]
+    fn verify_live_status() {
+        let path =
+            std::env::temp_dir().join(format!("keyra-status-{}-{}.txt", std::process::id(), now()));
+        let item = file(&path).unwrap();
+        let search = Search::new(0);
+        search.inspect.send(vec![item]).unwrap();
+        let state = || search.states.recv_timeout(Duration::from_secs(8)).unwrap()[0].1;
+        assert_eq!(state(), Status::Missing);
+        fs::File::create_new(&path).unwrap();
+        let updated = state();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(updated, Status::Available);
+        assert_eq!(state(), Status::Missing);
+        search.inspect.send(Vec::new()).unwrap();
+    }
     #[test]
     fn moved_file_is_flagged_without_removing_the_entry() {
         let path = std::env::temp_dir().join(format!("keyra-{}-{}.txt", std::process::id(), now()));
@@ -463,7 +729,7 @@ mod tests {
             .collect();
         for list in [&files[..0], &files[..]] {
             println!("apps={} files={}", catalog.len(), list.len());
-            for q in ["", "c", "ch", "chrome", "vsc", "zzzzzz", "report"] {
+            for q in ["", "c", "ch", "chrome", "vs", "vsc", "zzzzzz", "report"] {
                 let run = || std::hint::black_box(rank(&catalog, list, q, &usage)).len();
                 let count = run();
                 let mut samples = [0.; 101];
@@ -492,19 +758,22 @@ mod tests {
         assert_eq!(fold("ĐƯỜNG lối"), "duong loi");
     }
     #[test]
-    fn frequent_apps_win_short_queries_but_not_exact_names() {
-        let apps = ["Calculator", "Chrome", "Google Chrome"]
+    fn usage_breaks_ties_but_never_promotes_a_later_word_over_a_name_prefix() {
+        let apps = ["Character Map", "ChatGPT", "Google Chrome", "Chat"]
             .map(|name| Entry::indexed(name.into(), name.into(), true, None));
         let mut usage = Usage::default();
         let time = now();
         usage.add(&apps[2], time - 100);
         usage.add(&apps[2], time - 50);
         usage.add(&apps[1], time);
-        for query in ["", "c", "ch"] {
-            assert_eq!(rank(&apps, &[], query, &usage)[0], apps[2]);
+        assert_eq!(rank(&apps, &[], "", &usage)[0], apps[2]);
+        for query in ["c", "ch", " CH "] {
+            let rows = rank(&apps, &[], query, &usage);
+            assert_eq!(rows[0], apps[1]);
+            assert_eq!(rows.last(), Some(&apps[2]));
         }
-        assert_eq!(rank(&apps, &[], "Chrome", &usage)[0], apps[1]);
-        assert_eq!(rank(&apps, &[], "calc", &usage), apps[..1]);
+        assert_eq!(rank(&apps, &[], "chat", &usage)[0], apps[3]);
+        assert_eq!(rank(&apps, &[], "chr", &usage)[0], apps[2]);
     }
     #[test]
     fn old_favorites_fade_and_bad_rows_do_not_break_history() {
@@ -514,8 +783,63 @@ mod tests {
             time - 4 * Usage::WEEK
         ));
         let apps = ["Old", "New"].map(|name| Entry::indexed(name.into(), name.into(), true, None));
-        assert_eq!(usage.0.len(), 2);
+        assert_eq!(usage.global.len(), 2);
         assert_eq!(rank(&apps, &[], "", &usage)[0], apps[1]);
+    }
+    #[test]
+    fn vs_code_and_leading_initials_beat_visual_studio_tools() {
+        let apps = [
+            "Visual Studio Code",
+            "Visual Studio 2022",
+            "Visual Studio Installer",
+            "Developer PowerShell for VS 2022",
+            "Developer Command Prompt for VS 2022",
+            "x64 Native Tools Command Prompt for VS 2022",
+            "x86 Native Tools Command Prompt for VS 2022",
+        ]
+        .map(|name| Entry::indexed(name.into(), name.into(), true, None));
+        let mut usage = Usage::default();
+        for app in &apps[1..] {
+            usage.add(app, now());
+        }
+        for q in ["vs", "VSC", "vs code", "vscode"] {
+            assert_eq!(rank(&apps, &[], q, &usage)[0], apps[0], "{q}");
+        }
+        let rows = rank(&apps, &[], "vs", &usage);
+        assert_eq!(rows[..3], apps[..3]);
+        assert_eq!(rank(&apps, &[], "vs 2022", &usage)[0], apps[3]);
+    }
+    #[test]
+    fn query_learning_survives_reload_without_overriding_exact_names() {
+        let apps = ["ChatGPT", "Google Chrome", "Chat"]
+            .map(|name| Entry::indexed(name.into(), name.into(), true, None));
+        let mut usage = Usage::default();
+        let time = now();
+        for _ in 0..10 {
+            usage.learn(&apps[0], "chatgpt", time);
+        }
+        usage.learn(&apps[1], " CH ", time);
+        assert_eq!(rank(&apps, &[], "ch", &usage)[0], apps[0]);
+        usage.learn(&apps[1], "ch", time);
+        usage.learn(&apps[0], "chat", time);
+        usage.learn(&apps[0], "chat", time);
+        let saved = usage.serialize();
+        let restored = Usage::parse(&saved);
+        assert_eq!(rank(&apps, &[], "ch", &restored)[0], apps[1]);
+        assert_eq!(rank(&apps, &[], "c", &restored)[0], apps[0]);
+        assert_eq!(rank(&apps, &[], "chat", &restored)[0], apps[2]);
+        assert_eq!(rank(&apps, &[], "", &restored)[0], apps[0]);
+    }
+    #[test]
+    fn closer_fuzzy_matches_win_and_forgotten_files_lose_their_history() {
+        let files = [r"C:\slow-long-key.txt", r"C:\Slack.txt"].map(|p| file(Path::new(p)).unwrap());
+        let mut usage = Usage::default();
+        assert_eq!(rank(&[], &files, "slk", &usage)[0], files[1]);
+        usage.learn(&files[0], "slk", now());
+        usage.learn(&files[0], "slk", now());
+        assert_eq!(rank(&[], &files, "slk", &usage)[0], files[0]);
+        usage.remove(&files[0].target);
+        assert!(usage.serialize().is_empty());
     }
     #[test]
     fn ranks_exact_apps_and_filename_tokens() {

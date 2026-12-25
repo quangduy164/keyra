@@ -2,11 +2,16 @@
 use crate::{
     overlay::Overlay,
     search::{self, Item, Search},
+    ui::*,
     wide,
 };
 use std::{
     cell::{Cell, RefCell},
     ptr::{null, null_mut},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use windows_sys::{
     Win32::{
@@ -17,17 +22,22 @@ use windows_sys::{
     core::w,
 };
 
+pub const ICONS: u32 = WM_APP + 17;
+pub const RESOLVED: u32 = WM_APP + 16;
+const LOOKUP_TIMER: usize = 94;
 pub const STATUS: u32 = WM_APP + 15;
 pub const RESULTS: u32 = WM_APP + 11;
 const CHANGED: u32 = WM_APP + 12;
 const BLUR: u32 = WM_APP + 13;
-const ROWS: usize = 7;
-const WIDTH: i32 = 690;
-const HEIGHT: i32 = 520;
-const BG: u32 = 0x00221b19;
-const FG: u32 = 0x00faf7f6;
-const MUTED: u32 = 0x00b6a9a5;
-const ACCENT: u32 = 0x00ffc4c2;
+const ROWS: usize = 4;
+const WIDTH: i32 = 520;
+const LIST_Y: i32 = 68;
+const ROW_H: i32 = 40;
+fn icon_side(width: i32) -> u32 {
+    ((22 * width + WIDTH / 2) / WIDTH) as u32
+}
+const FOOTER_H: i32 = 44;
+const HEIGHT: i32 = LIST_Y + ROW_H * ROWS as i32 + FOOTER_H;
 
 const FILES: usize = 101;
 const ADD: usize = 102;
@@ -40,7 +50,7 @@ fn button(parent: HWND, id: usize, label: &str) -> HWND {
             0,
             w!("BUTTON"),
             wide(label).as_ptr(),
-            WS_CHILD | WS_TABSTOP | BS_OWNERDRAW as u32,
+            WS_CHILD | WS_TABSTOP | (BS_OWNERDRAW | BS_NOTIFY) as u32,
             0,
             0,
             0,
@@ -59,24 +69,48 @@ fn paint_button(d: &windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT) {
     let mut rect = d.rcItem;
     let id = d.CtlID as usize;
     let (bg, fg) = match id {
-        ADD => (0x00bd634f, FG),
-        FILES => (0x00493635, ACCENT),
-        _ => (0x00342b48, 0x00bdb5ff),
+        ADD => (ACTIVE, ACCENT),
+        FILES => (BG, MUTED),
+        _ => (DANGER_BG, DANGER),
     };
     unsafe {
         let saved = SaveDC(dc);
-        SetDCBrushColor(
+        SetDCBrushColor(dc, BG);
+        FillRect(dc, &rect, GetStockObject(DC_BRUSH));
+        let unit = |v: i32| v * rect.bottom / 32;
+        rounded(
             dc,
+            rect,
+            unit(8),
             if d.itemState & ODS_SELECTED != 0 {
-                0x00734b49
+                ACTIVE
+            } else {
+                bg
+            },
+            if d.itemState & ODS_FOCUS != 0 {
+                ACCENT
             } else {
                 bg
             },
         );
-        SelectObject(dc, GetStockObject(DC_BRUSH));
-        SelectObject(dc, GetStockObject(NULL_PEN));
-        FillRect(dc, &rect, GetStockObject(DC_BRUSH));
-        let f = font(rect.bottom * 14 / 32, 600);
+        if id == FILES {
+            let glyph = symbol(unit(18));
+            SelectObject(dc, glyph);
+            SetTextColor(dc, fg);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let back = MODEL.with_borrow(|m| m.files_only);
+            DrawTextW(
+                dc,
+                if back { w!("\u{e72b}") } else { w!("\u{f12b}") },
+                -1,
+                &mut rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            RestoreDC(dc, saved);
+            DeleteObject(glyph);
+            return;
+        }
+        let f = font((rect.bottom * 14 + 16) / 32, 600);
         SelectObject(dc, f);
         SetTextColor(dc, fg);
         SetBkMode(dc, TRANSPARENT as i32);
@@ -89,9 +123,6 @@ fn paint_button(d: &windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT) {
             &mut rect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
-        if d.itemState & ODS_FOCUS != 0 {
-            DrawFocusRect(dc, &rect);
-        }
         RestoreDC(dc, saved);
         DeleteObject(f);
     }
@@ -100,6 +131,7 @@ fn paint_button(d: &windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT) {
 #[derive(Default)]
 struct Model {
     usage: search::Usage,
+    icons: std::collections::HashMap<String, Option<Icon>>,
     apps: Vec<Item>,
     files: Vec<Item>,
     rows: Vec<Item>,
@@ -114,6 +146,15 @@ struct Model {
     files_only: bool,
 }
 impl Model {
+    fn footer_y(&self) -> i32 {
+        let rows = if self.rows.is_empty() {
+            2
+        } else {
+            self.rows.len().min(ROWS)
+        };
+        LIST_Y + rows as i32 * ROW_H
+    }
+
     fn filter(&mut self, reset: bool) {
         let old = if reset {
             None
@@ -235,10 +276,12 @@ fn parses_picker_paths_with_spaces_and_unicode() {
 }
 
 pub struct Launcher {
+    pending: RefCell<Option<Arc<AtomicBool>>>,
     hwnd: HWND,
     edit: HWND,
     font: HFONT,
     layout_width: i32,
+    layout_height: Cell<i32>,
     button_state: Cell<(bool, [bool; ROWS])>,
     previous: HWND,
     search: Search,
@@ -246,6 +289,7 @@ pub struct Launcher {
 }
 impl Launcher {
     pub fn new() -> Result<Self, String> {
+        load_inter();
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -289,7 +333,7 @@ impl Launcher {
                     hwnd,
                     FILES + i,
                     match i {
-                        0 => "Tệp của tôi",
+                        0 => "Quản lý tệp",
                         1 => "+ Thêm tệp",
                         _ => "Gỡ",
                     },
@@ -306,11 +350,13 @@ impl Launcher {
                 MODEL.with_borrow_mut(|m| m.files = files);
             }
             Ok(Self {
+                pending: RefCell::default(),
                 hwnd,
                 edit,
                 previous: null_mut(),
                 font: null_mut(),
                 layout_width: 0,
+                layout_height: Cell::default(),
                 button_state: Cell::default(),
                 search,
                 buttons,
@@ -320,7 +366,16 @@ impl Launcher {
     fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd) != 0 }
     }
+    fn cancel_lookup(&self) {
+        if let Some(cancelled) = self.pending.take() {
+            cancelled.store(true, Ordering::Release);
+            unsafe {
+                KillTimer(self.hwnd, LOOKUP_TIMER);
+            }
+        }
+    }
     pub fn hide(&mut self) {
+        self.cancel_lookup();
         if !self.visible() {
             return;
         }
@@ -352,26 +407,30 @@ impl Launcher {
             let s = |x: i32| x * width / WIDTH;
             let height = s(HEIGHT);
             let x = r.left + (r.right - r.left - width) / 2;
-            let y = r.top + (r.bottom - r.top - height) / 3;
-            SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+            let y = r.top + (r.bottom - r.top - height) / 2;
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE,
+            );
             if self.layout_width != width {
-                let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, s(26), s(26));
-                if SetWindowRgn(self.hwnd, shape, 0) == 0 {
-                    DeleteObject(shape);
-                }
-                MoveWindow(self.edit, s(58), s(21), s(360), s(34), 0);
+                self.layout_height.set(0);
                 for (i, &btn) in self.buttons.iter().enumerate() {
                     let (x, y, w) = match i {
-                        0 => (436, 19, 108),
-                        1 => (552, 19, 116),
-                        _ => (600, 115 + (i as i32 - 2) * 52, 62),
+                        0 => (470, 13, 32),
+                        1 => (356, 13, 104),
+                        _ => (449, LIST_Y + 5 + (i as i32 - 2) * ROW_H, 50),
                     };
-                    MoveWindow(btn, s(x), s(y), s(w), s(32), 1);
-                    if i < 2 {
+                    MoveWindow(btn, s(x), s(y), s(w), s(if i >= 2 { 30 } else { 32 }), 1);
+                    if i == 0 {
                         ShowWindow(btn, SW_SHOWNA);
                     }
                 }
-                let f = font(s(22), 500);
+                let f = font(s(20), 400);
                 SendMessageW(self.edit, WM_SETFONT, f as usize, 1);
                 if !self.font.is_null() {
                     DeleteObject(self.font);
@@ -392,29 +451,86 @@ impl Launcher {
         }
     }
     fn redraw(&self) {
-        let (files_only, remove) = MODEL.with_borrow_mut(|m| {
+        self.cancel_lookup();
+        let (files_only, footer, remove) = MODEL.with_borrow_mut(|m| {
             m.error = None;
             let visible = &m.rows[m.top..(m.top + ROWS).min(m.rows.len())];
             if visible != m.inspecting {
+                let missing: Vec<_> = visible
+                    .iter()
+                    .filter(|i| {
+                        !m.icons
+                            .contains_key(&Icon::key(i, icon_side(self.layout_width)))
+                    })
+                    .cloned()
+                    .collect();
+                if !missing.is_empty() {
+                    let _ = self
+                        .search
+                        .load_icons
+                        .send((icon_side(self.layout_width), missing));
+                }
                 m.inspecting = visible.to_vec();
                 let _ = self.search.inspect.send(visible.to_vec());
             }
             (
                 m.files_only,
+                m.footer_y(),
                 std::array::from_fn::<_, ROWS, _>(|i| {
-                    m.rows.get(m.top + i).is_some_and(|item| !item.app)
+                    m.files_only && m.rows.get(m.top + i).is_some_and(|item| !item.app)
                 }),
             )
         });
         unsafe {
             let (old_mode, old_remove) = self.button_state.replace((files_only, remove));
-            if old_mode != files_only {
+            let width = self.layout_width;
+            if width == 0 {
+                return;
+            }
+            let s = |v: i32| v * width / WIDTH;
+            let height = s(footer + FOOTER_H);
+            let old_height = self.layout_height.replace(height);
+            if old_height != height {
+                SetWindowPos(
+                    self.hwnd,
+                    null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                );
+                let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, s(34), s(34));
+                if SetWindowRgn(self.hwnd, shape, 1) == 0 {
+                    DeleteObject(shape);
+                }
+            }
+            if old_mode != files_only || old_height == 0 {
+                MoveWindow(
+                    self.edit,
+                    s(55),
+                    s(16),
+                    s(if files_only { 290 } else { 400 }),
+                    s(28),
+                    1,
+                );
+                let cue = if files_only {
+                    w!("Tìm trong tệp đã thêm…")
+                } else {
+                    w!("Tìm ứng dụng và tệp…")
+                };
+                SendMessageW(self.edit, 5377, 1, cue as isize);
+                InvalidateRect(self.buttons[0], null(), 0);
+                ShowWindow(
+                    self.buttons[1],
+                    if files_only { SW_SHOWNA } else { SW_HIDE },
+                );
                 SetWindowTextW(
                     self.buttons[0],
                     if files_only {
                         w!("‹ Tất cả")
                     } else {
-                        w!("Tệp của tôi")
+                        w!("Quản lý tệp")
                     },
                 );
             }
@@ -440,11 +556,11 @@ impl Launcher {
                 }
                 self.query(String::new());
             }
-            ADD => self.manage(true),
+            ADD if MODEL.with_borrow(|m| m.files_only) => self.manage(true),
             id if (REMOVE..REMOVE + ROWS).contains(&id) => {
                 let file = MODEL.with_borrow_mut(|m| {
                     let i = m.top + (id - REMOVE);
-                    if m.rows.get(i).is_some_and(|item| !item.app) {
+                    if m.files_only && m.rows.get(i).is_some_and(|item| !item.app) {
                         m.selected = i;
                         true
                     } else {
@@ -544,14 +660,45 @@ impl Launcher {
     }
     fn open(&mut self) {
         self.sync_edit();
-        let Some(item) = MODEL.with_borrow(|m| m.rows.get(m.selected).cloned()) else {
+        let Some((item, query)) =
+            MODEL.with_borrow(|m| m.rows.get(m.selected).map(|i| (i.clone(), m.query.clone())))
+        else {
             return;
         };
-        if let Some(hwnd) = crate::app_window::find(&item) {
+        if self.pending.borrow().is_some() {
+            return;
+        }
+        let found = crate::app_window::find(&item);
+        if !item.app && found.is_none() {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            if unsafe { SetTimer(self.hwnd, LOOKUP_TIMER, 2500, None) } != 0 {
+                if self
+                    .search
+                    .resolve
+                    .send(search::OpenRequest {
+                        item: item.clone(),
+                        query: query.clone(),
+                        cancelled: cancelled.clone(),
+                    })
+                    .is_ok()
+                {
+                    self.pending.replace(Some(cancelled));
+                    self.error("Đang tìm cửa sổ tài liệu…   Esc: hủy");
+                    return;
+                }
+                unsafe {
+                    KillTimer(self.hwnd, LOOKUP_TIMER);
+                }
+            }
+        }
+        self.finish_open(item, found, &query);
+    }
+    fn finish_open(&mut self, item: Item, found: Option<HWND>, query: &str) {
+        if let Some(hwnd) = found {
             if crate::app_window::activate(hwnd) {
                 self.previous = null_mut();
                 self.hide();
-                MODEL.with_borrow_mut(|m| m.usage.record(&item));
+                MODEL.with_borrow_mut(|m| m.usage.record(&item, query));
             } else {
                 self.error("Không chuyển được cửa sổ. Nhấn Enter để thử lại.");
             }
@@ -579,7 +726,7 @@ impl Launcher {
         } else {
             self.previous = null_mut();
             self.hide();
-            MODEL.with_borrow_mut(|m| m.usage.record(&item));
+            MODEL.with_borrow_mut(|m| m.usage.record(&item, query));
         }
     }
     fn error(&self, message: &'static str) {
@@ -598,9 +745,9 @@ impl Launcher {
                         GetClientRect(self.hwnd, &mut r);
                     }
                     let y = (msg.lParam >> 16) as i32 * WIDTH / r.right.max(1);
-                    if (106..106 + 52 * ROWS as i32).contains(&y) {
+                    if (LIST_Y..LIST_Y + ROW_H * ROWS as i32).contains(&y) {
                         MODEL.with_borrow_mut(|m| {
-                            let index = m.top + ((y - 106) / 52) as usize;
+                            let index = m.top + ((y - LIST_Y) / ROW_H) as usize;
                             if index < m.rows.len() {
                                 m.selected = index;
                             }
@@ -611,10 +758,55 @@ impl Launcher {
                         self.redraw();
                     }
                 }
+                WM_TIMER if msg.wParam == LOOKUP_TIMER => {
+                    if self.pending.borrow().is_some() {
+                        self.cancel_lookup();
+                        self.error("Tìm cửa sổ quá lâu. Nhấn Enter để thử lại.");
+                    }
+                }
+                RESOLVED => {
+                    while let Ok((request, found)) = self.search.resolved.try_recv() {
+                        if request.cancelled.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        self.cancel_lookup();
+                        if self.visible() && unsafe { GetForegroundWindow() } == self.hwnd {
+                            let dest = found
+                                .map(|h| h as HWND)
+                                .or_else(|| crate::app_window::find(&request.item));
+                            self.finish_open(request.item, dest, &request.query);
+                        }
+                    }
+                }
+                ICONS => {
+                    MODEL.with_borrow_mut(|m| {
+                        for icons in self.search.icons.try_iter() {
+                            if m.icons.len() + icons.len() > 128 {
+                                m.icons.retain(|k, _| {
+                                    m.inspecting
+                                        .iter()
+                                        .any(|i| Icon::key(i, icon_side(self.layout_width)) == *k)
+                                });
+                            }
+                            m.icons.extend(icons);
+                        }
+                    });
+                    if self.visible() {
+                        unsafe {
+                            InvalidateRect(self.hwnd, null(), 0);
+                        }
+                    }
+                }
                 STATUS => {
                     MODEL.with_borrow_mut(|m| {
                         for states in self.search.states.try_iter() {
-                            m.states.extend(states);
+                            if m.inspecting
+                                .iter()
+                                .map(|i| &i.target)
+                                .eq(states.iter().map(|(path, _)| path))
+                            {
+                                m.states.extend(states);
+                            }
                         }
                     });
                     if self.visible() {
@@ -762,6 +954,7 @@ fn bench_launcher_ui() {
 
 impl Drop for Launcher {
     fn drop(&mut self) {
+        self.cancel_lookup();
         unsafe {
             DestroyWindow(self.hwnd);
             if !self.font.is_null() {
@@ -771,26 +964,6 @@ impl Drop for Launcher {
     }
 }
 
-fn font(size: i32, weight: i32) -> HFONT {
-    unsafe {
-        CreateFontW(
-            -size,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            w!("Segoe UI"),
-        )
-    }
-}
 unsafe extern "system" fn proc(
     hwnd: HWND,
     msg: u32,
@@ -812,6 +985,9 @@ unsafe extern "system" fn proc(
             {
                 PostMessageW(hwnd, ACTION, w & 0xffff, 0);
                 return 0;
+            }
+            WM_COMMAND if matches!((w >> 16) as u32, BN_SETFOCUS | BN_KILLFOCUS) => {
+                InvalidateRect(hwnd, null(), 0);
             }
             WM_COMMAND if (w >> 16) == EN_CHANGE as usize => {
                 PostMessageW(hwnd, CHANGED, 0, 0);
@@ -855,9 +1031,11 @@ fn draw(dc: HDC, r: RECT, m: &Model) {
             SetDCBrushColor(dc, color);
             FillRect(dc, &r, brush);
         };
-        let title = font(s(17), 600);
-        let small = font(s(13), 400);
-        let icon = font(s(19), 600);
+        let title = font(s(14), 400);
+        let selected = font(s(14), 600);
+        let small = font(s(12), 400);
+        let icon = font(s(14), 600);
+        let search_glyph = symbol(s(18));
         let old = SelectObject(dc, title);
         SetBkMode(dc, TRANSPARENT as i32);
         let text = |label: &str, mut r: RECT, f: HFONT, color, align| {
@@ -871,129 +1049,196 @@ fn draw(dc: HDC, r: RECT, m: &Model) {
                 DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align,
             );
         };
-        fill(r, BG);
-        let line = 0x003e3533;
-        fill(rect(0, 70, WIDTH, 1), line);
-        fill(rect(0, 477, WIDTH, 1), line);
-        text("K", rect(16, 0, 34, 70), icon, ACCENT, DT_CENTER);
-
-        let header = if m.files_only {
-            "TỆP CỦA TÔI"
-        } else if m.query.is_empty() && m.files.is_empty() {
-            "ỨNG DỤNG"
-        } else {
-            "KẾT QUẢ"
-        };
-        text(header, rect(23, 72, 200, 33), small, MUTED, DT_LEFT);
-        let status = if m.catalog_error {
-            "Chưa cập nhật được ứng dụng".into()
-        } else if !m.loaded {
-            "Đang tải ứng dụng…".into()
-        } else {
-            format!("{} mục   ·   {} tệp đã thêm", m.rows.len(), m.files.len())
-        };
-        text(&status, rect(365, 72, 300, 33), small, MUTED, DT_RIGHT);
+        rounded(dc, r, s(17), BG, BORDER);
+        let footer = m.footer_y();
+        fill(rect(1, 58, WIDTH - 2, 1), LINE);
+        fill(rect(1, footer, WIDTH - 2, 1), LINE);
+        text(
+            "\u{e721}",
+            rect(17, 0, 30, 58),
+            search_glyph,
+            MUTED,
+            DT_CENTER,
+        );
         if m.rows.is_empty() && m.loaded {
+            let empty = m.files_only && m.files.is_empty();
             text(
-                if m.files_only && m.files.is_empty() {
+                if empty {
                     "Chưa có tệp nào"
                 } else {
                     "Không tìm thấy kết quả"
                 },
-                rect(20, 213, 650, 48),
+                rect(16, 74, WIDTH - 32, 30),
                 title,
                 FG,
                 DT_CENTER,
             );
             text(
-                "Chọn + Thêm tệp để đưa tệp vào danh sách.",
-                rect(20, 260, 650, 30),
+                if empty {
+                    "Chọn + Thêm tệp để bắt đầu."
+                } else {
+                    "Thử tên ngắn hơn hoặc kiểm tra trong Quản lý tệp."
+                },
+                rect(16, 104, WIDTH - 32, 22),
                 small,
                 MUTED,
                 DT_CENTER,
             );
         }
         for (i, item) in m.rows.iter().skip(m.top).take(ROWS).enumerate() {
-            let y = 106 + i as i32 * 52;
+            let y = LIST_Y + i as i32 * ROW_H;
             let active = m.top + i == m.selected;
             if active {
-                fill(rect(12, y, 666, 50), 0x004e3737);
-                fill(rect(12, y + 6, 3, 38), 0x00ff987e);
+                rounded(dc, rect(10, y, WIDTH - 20, 38), s(9), ACTIVE, ACTIVE);
             }
-            fill(
-                rect(26, y + 9, 32, 32),
-                if item.app { 0x007d4b46 } else { 0x00534a29 },
-            );
-            let initial = if item.app {
-                item.name
+            let status = m.states.get(&item.target);
+            let right = if m.files_only { 438 } else { 500 };
+            let label_width = right
+                - 60
+                - match status {
+                    Some(search::Status::Missing) => 110,
+                    Some(search::Status::Open) => 20,
+                    _ => 0,
+                };
+            if let Some(Some(image)) = m.icons.get(&Icon::key(item, icon_side(r.right))) {
+                image.draw(dc, rect(22, y + 7, 24, 24), active);
+            } else {
+                let initial = item
+                    .name
                     .chars()
                     .next()
-                    .unwrap_or(' ')
+                    .unwrap_or('?')
                     .to_uppercase()
-                    .to_string()
-            } else {
-                "≡".into()
-            };
-            text(&initial, rect(26, y + 8, 32, 32), icon, FG, DT_CENTER);
+                    .to_string();
+                text(&initial, rect(22, y + 7, 24, 24), icon, ACCENT, DT_CENTER);
+            }
             text(
                 &item.name,
-                rect(
-                    72,
-                    y + if item.app { 0 } else { 1 },
-                    if item.app { 462 } else { 388 },
-                    if item.app { 50 } else { 26 },
-                ),
-                title,
+                if item.app {
+                    rect(60, y, label_width, 38)
+                } else {
+                    rect(60, y + 1, label_width, 20)
+                },
+                if active { selected } else { title },
                 FG,
                 DT_LEFT,
             );
             if !item.app {
+                let parent = std::path::Path::new(&item.target)
+                    .parent()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("");
                 text(
-                    &item.target,
-                    rect(72, y + 25, 500, 20),
+                    parent,
+                    rect(60, y + 20, label_width, 16),
                     small,
                     MUTED,
                     DT_LEFT,
                 );
             }
-            text(
-                match m.states.get(&item.target) {
-                    Some(search::Status::Open) => "Đang mở",
-                    Some(search::Status::Missing) => "Mất đường dẫn",
-                    _ => m.usage.label(item),
-                },
-                if item.app {
-                    rect(544, y, 114, 50)
-                } else {
-                    rect(464, y, 125, 26)
-                },
-                small,
-                if active { ACCENT } else { MUTED },
-                DT_RIGHT,
-            );
+            match status {
+                Some(search::Status::Open) => {
+                    rounded(dc, rect(right - 9, y + 16, 6, 6), s(3), GREEN, GREEN)
+                }
+                Some(search::Status::Missing) => text(
+                    "Mất đường dẫn",
+                    rect(right - 106, y, 106, 38),
+                    small,
+                    DANGER,
+                    DT_RIGHT,
+                ),
+                _ => {}
+            }
         }
-        text(
-            if let Some(error) = m.error {
-                error
-            } else if m.rows.get(m.selected).is_some_and(|i| !i.app) {
-                "Gỡ khỏi danh sách không xóa tệp trên máy."
+        let key = |x, w, label: &str| {
+            let bounds = rect(x, footer + 11, w, 22);
+            rounded(dc, bounds, s(5), BG, BORDER);
+            text(label, bounds, small, MUTED, DT_CENTER);
+        };
+        let focus = GetDlgCtrlID(GetFocus()) as usize;
+        let hint = m.error.or(if m.catalog_error && !m.files_only {
+            Some("Chưa cập nhật được ứng dụng")
+        } else {
+            None
+        });
+        if let Some(error) = hint {
+            text(
+                error,
+                rect(20, footer, 480, FOOTER_H),
+                small,
+                DANGER,
+                DT_LEFT,
+            );
+        } else {
+            let action = if (FILES..REMOVE + ROWS).contains(&focus) {
+                key(20, 34, "Tab");
+                text(
+                    if focus >= REMOVE {
+                        "Giữ tệp trên máy"
+                    } else {
+                        "Chuyển nút"
+                    },
+                    rect(62, footer, 210, FOOTER_H),
+                    small,
+                    MUTED,
+                    DT_LEFT,
+                );
+                Some(match focus {
+                    FILES if m.files_only => "Tất cả",
+                    FILES => "Quản lý tệp",
+                    ADD => "Thêm tệp",
+                    _ => "Gỡ khỏi danh sách",
+                })
             } else {
-                "↑ ↓   Chọn     ·     Tab   Chuyển nút     ·     Esc   Đóng"
-            },
-            rect(23, 478, 470, 42),
-            small,
-            MUTED,
-            DT_LEFT,
-        );
-        text(
-            "Enter   Mở  ↵",
-            rect(445, 478, 220, 42),
-            small,
-            ACCENT,
-            DT_RIGHT,
-        );
+                if !m.loaded && !m.files_only {
+                    text(
+                        "Đang tải ứng dụng…",
+                        rect(20, footer, 220, FOOTER_H),
+                        small,
+                        MUTED,
+                        DT_LEFT,
+                    );
+                } else if m.rows.is_empty() {
+                    key(20, 36, "Esc");
+                    text(
+                        "Đóng",
+                        rect(64, footer, 100, FOOTER_H),
+                        small,
+                        MUTED,
+                        DT_LEFT,
+                    );
+                } else {
+                    key(20, 22, "↑");
+                    key(46, 22, "↓");
+                    text(
+                        "Di chuyển",
+                        rect(76, footer, 140, FOOTER_H),
+                        small,
+                        MUTED,
+                        DT_LEFT,
+                    );
+                }
+                m.rows
+                    .get(m.selected)
+                    .map(|item| match m.states.get(&item.target) {
+                        Some(search::Status::Open) => "Chuyển tới",
+                        Some(search::Status::Missing) => "Thử mở lại",
+                        _ => "Mở",
+                    })
+            };
+            if let Some(action) = action {
+                text(
+                    action,
+                    rect(274, footer, 168, FOOTER_H),
+                    small,
+                    ACCENT,
+                    DT_RIGHT,
+                );
+                key(451, 49, "Enter");
+            }
+        }
         SelectObject(dc, old);
-        for f in [title, small, icon] {
+        for f in [title, selected, small, icon, search_glyph] {
             DeleteObject(f);
         }
     }
