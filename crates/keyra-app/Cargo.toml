@@ -1,0 +1,11 @@
+[package]
+name = "keyra"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+keyra-core.workspace = true
+keyra-windows.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"

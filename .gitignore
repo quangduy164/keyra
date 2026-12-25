@@ -1,0 +1,4 @@
+/target/
+/keyra.toml
+*.pdb
+.vs/

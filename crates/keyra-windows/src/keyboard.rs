@@ -1,0 +1,311 @@
+use keyra_core::hyper::{Action, Direction::*, Hyper, Key};
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    ptr::null_mut,
+};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::{
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+thread_local! {
+    static EXTENDED: Cell<bool> = const { Cell::new(false) };
+    static STATE: RefCell<Hyper> = RefCell::default();
+    static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
+    static MODE: Cell<Option<u16>> = const { Cell::new(None) };
+    static HELD: RefCell<[bool;256]> = const { RefCell::new([false;256]) };
+}
+
+pub fn configure(extended: bool) {
+    EXTENDED.set(extended);
+}
+pub fn extended() -> bool {
+    EXTENDED.get()
+}
+
+pub const MODE_EVENT: u32 = WM_APP + 5;
+pub const START_HINTS: u16 = 257;
+pub const START_MOUSE: u16 = 259;
+pub const CONTROL_EVENT: u32 = WM_APP + 6;
+pub const ARM: u16 = 300;
+pub const DISMISS: u16 = 301;
+
+fn control(key: u16, down: bool) {
+    // SAFETY: queue only the mapped command, never arbitrary text.
+    unsafe {
+        PostMessageW(OWNER.get(), CONTROL_EVENT, key as usize, down as isize);
+    }
+}
+
+pub fn mode(current: Option<u16>) {
+    let previous = MODE.replace(current);
+    // Choosing a hint should not end the physical Caps hold.
+    if !matches!(
+        (previous, current),
+        (None | Some(START_HINTS), Some(START_HINTS)) | (Some(START_HINTS), None)
+    ) {
+        STATE.with(|s| *s.borrow_mut() = Hyper::default());
+    }
+}
+
+fn post(key: u16) {
+    // SAFETY: the owner outlives the hook. Only small integer actions cross the queue.
+    unsafe {
+        PostMessageW(OWNER.get(), MODE_EVENT, key as usize, 0);
+    }
+}
+
+pub struct Hook(HHOOK);
+
+impl Hook {
+    pub fn install(owner: HWND) -> Result<Self, String> {
+        OWNER.set(owner);
+        HELD.with(|s| s.borrow_mut().fill(false));
+        STATE.with(|s| *s.borrow_mut() = Hyper::default());
+        // SAFETY: callback is in this executable; this thread pumps messages.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(handle),
+                GetModuleHandleW(std::ptr::null()),
+                0,
+            )
+        };
+        if hook.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        Ok(Self(hook))
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        mode(None);
+        // SAFETY: this is the unique owner of the registered hook.
+        unsafe {
+            UnhookWindowsHookEx(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
+    if code == HC_ACTION as i32 {
+        // SAFETY: WH_KEYBOARD_LL supplies this structure for HC_ACTION.
+        let event = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        if event.flags & LLKHF_INJECTED == 0 {
+            let vk = event.vkCode as u16;
+            let down = event.flags & LLKHF_UP == 0;
+            let captured = HELD.with(|s| {
+                let mut keys = s.borrow_mut();
+                let Some(held) = keys.get_mut(vk as usize) else {
+                    return false;
+                };
+                let was = *held;
+                if !down {
+                    *held = false;
+                }
+                was
+            });
+            if captured {
+                if !down && matches!(vk, VK_W | VK_A | VK_S | VK_D | VK_SPACE | VK_UP | VK_DOWN) {
+                    control(vk, false);
+                }
+                return 1;
+            }
+            if let Some(current) = MODE.get() {
+                match vk {
+                    VK_CAPITAL if current == START_HINTS => {
+                        if !down {
+                            STATE.with(|s| s.borrow_mut().event(Key::Caps, false, event.time));
+                        }
+                        return 1;
+                    }
+                    VK_LCONTROL | VK_RCONTROL | VK_LSHIFT | VK_RSHIFT => {}
+                    VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU => {
+                        if down {
+                            // Release input immediately so Alt+Tab and the emergency
+                            // Ctrl+Alt+Backspace shortcut pass through unchanged.
+                            mode(None);
+                            if current == START_MOUSE {
+                                control(VK_ESCAPE, true);
+                            } else {
+                                post(VK_ESCAPE);
+                            }
+                        }
+                    }
+                    _ if down && vk < 256 => {
+                        HELD.with(|s| s.borrow_mut()[vk as usize] = true);
+                        if current == START_MOUSE {
+                            if matches!(
+                                vk,
+                                VK_W | VK_A | VK_S | VK_D | VK_Q | VK_E | VK_SPACE | VK_ESCAPE
+                            ) {
+                                control(vk, true);
+                            }
+                        } else if current == START_HINTS
+                            && ((VK_A..=VK_Z).contains(&vk) || matches!(vk, VK_BACK | VK_ESCAPE))
+                        {
+                            post(vk);
+                        }
+                        return 1;
+                    }
+                    _ => {}
+                }
+                return unsafe { CallNextHookEx(null_mut(), code, w, l) };
+            }
+            let key = binding(vk, extended());
+            let action = STATE.with(|s| {
+                let mut hyper = s.borrow_mut();
+                let waiting = hyper.waiting_for_chord();
+                let result = hyper.event(key, down, event.time);
+                if waiting != hyper.waiting_for_chord() {
+                    control(if waiting { DISMISS } else { ARM }, true);
+                }
+                if !down && vk == VK_CAPITAL {
+                    control(VK_CAPITAL, false);
+                }
+                result
+            });
+            match action {
+                Action::Shortcut => {
+                    HELD.with(|s| s.borrow_mut()[vk as usize] = true);
+                    control(vk, true);
+                    return 1;
+                }
+                Action::OpenHints | Action::OpenMouse => {
+                    HELD.with(|s| {
+                        let mut keys = s.borrow_mut();
+                        keys[vk as usize] = true;
+                        if action == Action::OpenMouse {
+                            keys[VK_CAPITAL as usize] = true;
+                        }
+                    });
+                    let start = if vk == VK_F { START_HINTS } else { START_MOUSE };
+                    mode(Some(start));
+                    post(start);
+                    return 1;
+                }
+                Action::Pass if down => crate::hints::invalidate(),
+                Action::Pass => (),
+                Action::Consume => return 1,
+                Action::Escape if extended() => return tap(VK_ESCAPE),
+                Action::Escape => return 1,
+                Action::Arrow(d) => {
+                    crate::hints::invalidate();
+                    return tap(match d {
+                        Left => VK_LEFT,
+                        Down => VK_DOWN,
+                        Up => VK_UP,
+                        Right => VK_RIGHT,
+                    });
+                }
+            }
+        }
+    }
+    // SAFETY: forward the original callback parameters unchanged.
+    unsafe { CallNextHookEx(null_mut(), code, w, l) }
+}
+
+fn binding(vk: u16, extra: bool) -> Key {
+    match vk {
+        VK_F => Key::HintKey,
+        VK_M if extra => Key::MouseKey,
+        VK_UP | VK_DOWN => Key::Shortcut,
+        VK_R | VK_T | VK_Z | VK_X if extra => Key::Shortcut,
+        VK_CAPITAL => Key::Caps,
+        VK_W => Key::Navigation(Up),
+        VK_A => Key::Navigation(Left),
+        VK_S => Key::Navigation(Down),
+        VK_D => Key::Navigation(Right),
+        _ => Key::Other,
+    }
+}
+
+#[test]
+fn hold_caps_through_help_and_hint_selection() {
+    // Exercise the hook directly without injecting any system input.
+    let event = |vk: u16, down: bool, time| {
+        let data = KBDLLHOOKSTRUCT {
+            vkCode: vk.into(),
+            time,
+            flags: if down { 0 } else { LLKHF_UP },
+            ..Default::default()
+        };
+        unsafe { handle(HC_ACTION as i32, 0, std::ptr::from_ref(&data) as isize) }
+    };
+    for release_in_hints in [false, true] {
+        assert_eq!(event(VK_CAPITAL, true, 0), 1);
+        assert_eq!(event(VK_CAPITAL, true, 650), 1);
+        assert_eq!(event(VK_F, true, 850), 1);
+        assert_eq!(MODE.get(), Some(START_HINTS));
+        mode(Some(START_HINTS));
+        event(VK_F, false, 880);
+        if release_in_hints {
+            event(VK_CAPITAL, false, 900);
+        }
+        event(VK_A, true, 1100);
+        mode(None);
+        event(VK_A, false, 1150);
+        let next = STATE.with(|s| s.borrow_mut().event(binding(VK_DOWN, false), true, 1200));
+        assert_eq!(
+            next,
+            if release_in_hints {
+                Action::Pass
+            } else {
+                Action::Shortcut
+            }
+        );
+        event(VK_CAPITAL, false, 1300);
+    }
+}
+
+#[test]
+fn compact_layout_passes_unbound_letters_and_keeps_hint_selection() {
+    let mut h = Hyper::default();
+    for vk in [VK_UP, VK_DOWN] {
+        assert_eq!(h.event(binding(vk, false), true, 0), Action::Pass);
+        assert_eq!(h.event(binding(vk, false), false, 0), Action::Pass);
+    }
+    h.event(Key::Caps, true, 0);
+    for vk in [VK_UP, VK_DOWN] {
+        assert_eq!(h.event(binding(vk, false), true, 1), Action::Shortcut);
+    }
+    for vk in VK_A..=VK_Z {
+        if !b"WASDF".contains(&(vk as u8)) {
+            assert_eq!(h.event(binding(vk, false), true, 10), Action::Pass);
+            assert_eq!(h.event(binding(vk, false), false, 11), Action::Pass);
+        }
+    }
+    assert_eq!(h.event(binding(VK_F, false), true, 20), Action::OpenHints);
+    assert_eq!(binding(VK_G, true), Key::Other);
+}
+
+fn tap(key: u16) -> isize {
+    let stroke = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags
+                    | if key == VK_ESCAPE {
+                        0
+                    } else {
+                        KEYEVENTF_EXTENDEDKEY
+                    },
+                ..Default::default()
+            },
+        },
+    };
+    let pair = [stroke(0), stroke(KEYEVENTF_KEYUP)];
+    // SAFETY: both INPUT records contain valid keyboard events. Pairing avoids
+    // holding synthetic arrows across a focus change or hook removal.
+    unsafe {
+        let size = size_of::<INPUT>() as i32;
+        if SendInput(2, pair.as_ptr(), size) == 1 {
+            SendInput(1, &pair[1], size);
+        }
+    }
+    1
+}

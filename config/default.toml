@@ -1,0 +1,4 @@
+shortcut = "Alt+Space"
+hyper = false
+extended_shortcuts = false
+commands = ["notepad", "calculator", "explorer"]

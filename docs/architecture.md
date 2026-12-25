@@ -1,0 +1,38 @@
+# Kiến trúc Keyra
+
+Một chương trình Windows, một vòng lặp nhận sự kiện. Các mũi tên biểu thị phụ thuộc lúc biên dịch:
+
+```text
+keyra (crates/keyra-app) ────► keyra-windows
+       │                            │
+       └─────────► keyra-core ◄─────┘
+```
+
+- **keyra-app**: điểm khởi động, đọc TOML bằng Serde, kiểm tra phím tắt, báo lỗi cấu hình trước khi đăng ký với hệ điều hành.
+- **keyra-core**: lệnh, nhãn, thứ tự và quy tắc chọn. Không gọi Win32, đọc file hoặc tạo tiến trình. Có thể kiểm thử độc lập.
+- **keyra-windows**: sở hữu cửa sổ ẩn, menu và hotkey trên cùng một thread. Giới hạn unsafe ở biên Win32. Dùng windows-sys thuộc dự án windows-rs.
+
+## Vòng đời
+
+1. App tạo Menu từ danh sách tên lệnh hợp lệ. Quit luôn ở cuối.
+2. Popup đăng ký RegisterHotKey với MOD_NOREPEAT. GetMessageW chờ sự kiện thay vì liên tục kiểm tra bàn phím.
+3. WM_HOTKEY mở TrackPopupMenu. ID 0 nghĩa là hủy. Chỉ thử trả focus khi Keyra vẫn đang giữ foreground để tránh giành focus từ cửa sổ khác.
+4. Lệnh được ánh xạ sang chương trình trong Windows. Quit kết thúc vòng lặp; Drop giải phóng menu, hotkey và cửa sổ.
+
+## Mở rộng theo tính năng
+
+- Thêm lệnh: cập nhật Command, nhãn, tên cấu hình và nhánh thực thi Windows; thêm test thứ tự và hủy. Không thực thi chuỗi shell lấy từ TOML.
+- Hyper Key: `keyra-core/src/hyper.rs` phân loại tap, hold và chord theo thời gian sự kiện. `keyboard.rs` chỉ cài WH_KEYBOARD_LL khi bật, bỏ qua input mô phỏng, không lưu văn bản. Mỗi lần điều hướng gửi đủ cặp down/up. Session giữ hook và phím tắt tắt nhanh; nếu không đăng ký được phím tắt thì hook tự hủy.
+- Khay hệ thống: `tray.rs` nhận callback Shell và TaskbarCreated trên cửa sổ ẩn, chuyển yêu cầu về vòng lặp chính. Khi thoát, session giải phóng icon và hook trước khi hủy cửa sổ.
+- Bố cục mặc định chỉ gán WASD, ↑/↓ và F. Mouse mở từ menu. Tùy chọn extended_shortcuts khôi phục các phím phụ.
+- Hint: một worker COM MTA xử lý cả quét trước khi bảng hướng dẫn hiện và Caps + F. Worker giữ tối đa một bộ nhãn để dùng lại trong 1,5 giây theo HWND, PID, kích thước, vị trí, màn hình và phiên bản giao diện. Phím điều hướng, cuộn và sự kiện Windows về đổi cửa sổ hoặc bố cục làm mất hiệu lực bộ nhãn. Từng phiên có channel riêng và thông báo READY. Timer 100 ms dùng cho trạng thái chờ, kiểm tra cửa sổ và dự phòng. Khi chọn, worker kiểm tra lại vị trí, trạng thái và cửa sổ dưới điểm đích trước khi đặt focus hoặc click. Không đọc nội dung ô nhập.
+- Mouse và scroll: pacing.rs chỉ bật bộ hẹn giờ độ phân giải cao khi đang di chuyển (8 ms) hoặc cuộn (16 ms). Vòng lặp chờ đồng thời timer và thông điệp Windows; khi nghỉ quay lại GetMessageW. Tốc độ dựa trên thời gian thực, giới hạn phần bù khi máy bận và giữ phần lẻ giữa các bước.
+- Smart Scroll: scroll.rs lưu vùng ghim theo HWND và PID trong RAM. Worker COM MTA nhận delta qua hàng đợi có giới hạn, ưu tiên thanh cuộn Win32 trực tiếp, nếu cần thì tìm ScrollPattern qua UI Automation. Chọn theo ghim, focus rồi kích thước và vị trí vùng. Điều khiển native nhận WM_MOUSEWHEEL, vùng ảo dùng ScrollPattern. Khi đổi cửa sổ, không chuyển phần còn lại của lượt cuộn sang cửa sổ mới.
+- Launcher GPUI: tách đăng ký hotkey và thực thi khỏi Popup, chuyển sự kiện cho UI qua kênh. GPUI sở hữu vòng lặp UI; không chạy hai vòng lặp blocking trên cùng thread. Chỉ đưa Nucleo vào khi có danh sách tìm kiếm.
+- Clipboard, SQLite và workflow là các bước sau. Chỉ tách crate khi có logic và ranh giới kiểm thử riêng.
+
+## Kiểm tra thủ công trước phát hành
+
+Các phím cuộn, chuột và bảng hướng dẫn đi qua CONTROL_EVENT. controls.rs quản lý timer theo thời gian giữ Caps, cuộn và di chuyển. Mouse sở hữu thao tác kéo và nhả nút trái trong Drop. Kiểm tra thả Space, Esc, Alt+Tab, mở menu và tắt Hyper giữa lúc kéo. Kiểm tra thả Caps trước ↑/↓ có dừng cuộn và dùng lại phím mũi tên bình thường không.
+
+Mở từ cửa sổ đang nhập liệu, nhấn Esc và kiểm tra focus. Mở lại và chọn từng lệnh bằng số. Kiểm tra khi shortcut đã bị chiếm, khi đổi file cấu hình và khi mở lại sau Quit. Kiểm tra DPI 100% và 150% trên máy nhiều màn hình.

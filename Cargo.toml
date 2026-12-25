@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/keyra-app", "crates/keyra-core", "crates/keyra-windows"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+keyra-core = { path = "crates/keyra-core" }
+keyra-windows = { path = "crates/keyra-windows" }
+
+[profile.release]
+strip = true
+lto = "thin"

@@ -1,0 +1,354 @@
+use crate::scroll::{Area, Router};
+use crate::{automation, overlay::Overlay};
+use keyra_core::hints::labels;
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+pub const TIMER: usize = 76;
+pub const READY: u32 = WM_APP + 7;
+static REVISION: AtomicUsize = AtomicUsize::new(0);
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn invalidate() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+
+unsafe extern "system" fn changed(
+    _: HWINEVENTHOOK,
+    event: u32,
+    hwnd: windows::Win32::Foundation::HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if event == EVENT_SYSTEM_FOREGROUND || (object != OBJID_CARET && !hwnd.0.is_null()) {
+        invalidate();
+    }
+}
+
+#[derive(Default)]
+pub struct Scanner {
+    tx: Option<mpsc::SyncSender<automation::Job>>,
+    watched: u32,
+    hooks: Vec<HWINEVENTHOOK>,
+}
+
+impl Scanner {
+    fn watch(&mut self, pid: u32) {
+        if self.watched == pid {
+            return;
+        }
+        self.unwatch();
+        self.watched = pid;
+        // Observe geometry and navigation, never the text of controls.
+        for (first, last, process) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER, pid),
+            (
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                pid,
+            ),
+            (EVENT_SYSTEM_SCROLLINGSTART, EVENT_SYSTEM_SCROLLINGEND, pid),
+        ] {
+            let hook = unsafe {
+                SetWinEventHook(
+                    first,
+                    last,
+                    None,
+                    Some(changed),
+                    process,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if !hook.0.is_null() {
+                self.hooks.push(hook);
+            }
+        }
+    }
+    fn unwatch(&mut self) {
+        for hook in self.hooks.drain(..) {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+    }
+    pub fn prepare(&mut self) {
+        let Some(info) = Overlay::monitor() else {
+            return;
+        };
+        let r = info.rcMonitor;
+        let screen = crate::overlay::Region {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        };
+        self.submit(unsafe { GetForegroundWindow() }, screen, 0, None);
+    }
+    fn submit(
+        &mut self,
+        target: HWND,
+        screen: crate::overlay::Region,
+        owner: usize,
+        reply: Option<(Sender<Vec<automation::HintPoint>>, Receiver<usize>)>,
+    ) {
+        let window = target as usize;
+        let mut pid = 0;
+        let Some(bounds) = crate::scroll::bounds(window) else {
+            return;
+        };
+        unsafe {
+            GetWindowThreadProcessId(target, &mut pid);
+        }
+        if pid == 0 {
+            return;
+        }
+        self.watch(pid);
+        if self.hooks.len() != 4 {
+            invalidate();
+        }
+        let view = automation::View {
+            window,
+            pid,
+            bounds,
+            screen,
+            revision: REVISION.load(Ordering::Relaxed),
+        };
+        if self.tx.is_none() {
+            // Keep one spare slot for recovery if a provider stops responding.
+            if WORKERS.load(Ordering::Relaxed) >= 2 {
+                return;
+            }
+            WORKERS.fetch_add(1, Ordering::Relaxed);
+            let (tx, jobs) = mpsc::sync_channel(2);
+            if std::thread::Builder::new()
+                .name("keyra-uia".into())
+                .spawn(move || {
+                    automation::run(jobs);
+                    WORKERS.fetch_sub(1, Ordering::Relaxed);
+                })
+                .is_err()
+            {
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+            self.tx = Some(tx);
+        }
+        if let Some(tx) = &self.tx
+            && let Err(mpsc::TrySendError::Disconnected(_)) =
+                tx.try_send(automation::Job { view, owner, reply })
+        {
+            self.tx = None;
+        }
+    }
+}
+
+impl Drop for Scanner {
+    fn drop(&mut self) {
+        self.unwatch();
+    }
+}
+
+pub struct Hints {
+    owner: HWND,
+    target: HWND,
+    bounds: RECT,
+    overlay: Overlay,
+    results: Receiver<Vec<automation::HintPoint>>,
+    select: Sender<usize>,
+    badges: Vec<(i32, i32, String, Option<Area>)>,
+    pinned: Option<Area>,
+    prefix: String,
+    deadline: Instant,
+    empty: bool,
+    show_loading_at: Option<Instant>,
+}
+
+impl Hints {
+    pub fn open(owner: HWND, router: &Router, scanner: &mut Scanner) -> Option<Self> {
+        let mut bounds = RECT::default();
+        // SAFETY: owner is the hidden message window on this thread.
+        let target = unsafe { GetForegroundWindow() };
+        if target.is_null() || unsafe { GetWindowRect(target, &mut bounds) } == 0 {
+            return None;
+        }
+        let overlay = Overlay::hints()?;
+        let screen = overlay.screen();
+        let (tx, results) = mpsc::channel();
+        let (select, rx) = mpsc::channel();
+        scanner.submit(target, screen, owner as usize, Some((tx, rx)));
+        if unsafe { SetTimer(owner, TIMER, 100, None) } == 0 {
+            return None;
+        }
+        Some(Self {
+            owner,
+            target,
+            bounds,
+            overlay,
+            results,
+            select,
+            badges: vec![],
+            pinned: router.pin(target as usize),
+            prefix: String::new(),
+            deadline: Instant::now() + Duration::from_secs(4),
+            empty: false,
+            show_loading_at: Some(Instant::now() + Duration::from_millis(90)),
+        })
+    }
+
+    fn valid(&self) -> bool {
+        let mut r = RECT::default();
+        // SAFETY: GetWindowRect validates the external handle.
+        unsafe {
+            GetForegroundWindow() == self.target
+                && GetWindowRect(self.target, &mut r) != 0
+                && (r.left, r.top, r.right, r.bottom)
+                    == (
+                        self.bounds.left,
+                        self.bounds.top,
+                        self.bounds.right,
+                        self.bounds.bottom,
+                    )
+        }
+    }
+
+    pub fn poll(&mut self, scanner: &mut Scanner) -> bool {
+        if !self.valid() {
+            return false;
+        }
+        if !self.badges.is_empty() {
+            return true;
+        }
+        if self.empty {
+            return Instant::now() < self.deadline;
+        }
+        let points = match self.results.try_recv() {
+            Ok(p) => p,
+            Err(mpsc::TryRecvError::Empty) if Instant::now() < self.deadline => {
+                if self.show_loading_at.is_some_and(|at| Instant::now() >= at) {
+                    self.show_loading_at = None;
+                    self.overlay.display(vec![(
+                        self.overlay.screen().width / 2,
+                        36,
+                        "Đang tìm mục…    Esc: hủy".into(),
+                        false,
+                    )]);
+                }
+                return true;
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                scanner.tx = None;
+                vec![]
+            }
+            Err(mpsc::TryRecvError::Disconnected) => vec![],
+        };
+        let s = self.overlay.screen();
+        if points.is_empty() {
+            self.empty = true;
+            self.deadline = Instant::now() + Duration::from_millis(1500);
+            self.overlay.display(vec![(
+                s.width / 2,
+                36,
+                "Không có nhãn · Chọn Mouse trong menu".into(),
+                false,
+            )]);
+        } else {
+            let codes = labels(points.len());
+            for (((x, y), area), code) in points.into_iter().zip(codes) {
+                let x = (x - s.x).clamp(24, s.width - 24);
+                let y = (y - s.y).clamp(12, s.height - 12);
+                let (x, y) = [(0, 0), (0, 23), (0, -23), (47, 0), (-47, 0)]
+                    .into_iter()
+                    .map(|(dx, dy)| (x + dx, y + dy))
+                    .find(|&(a, b)| {
+                        a >= 16
+                            && a <= s.width - 16
+                            && b >= 12
+                            && b <= s.height - 12
+                            && !self.badges.iter().any(|(u, v, _, other)| {
+                                (u - a).abs()
+                                    < if other.is_some() || area.is_some() {
+                                        47
+                                    } else {
+                                        31
+                                    }
+                                    && (v - b).abs() < 23
+                            })
+                    })
+                    .unwrap_or((x, y));
+                self.badges.push((x, y, code, area));
+            }
+            self.redraw();
+        }
+        true
+    }
+
+    fn redraw(&self) {
+        self.overlay.display(
+            self.badges
+                .iter()
+                .filter_map(|(x, y, label, area)| {
+                    label.strip_prefix(&self.prefix).map(|suffix| {
+                        let text = match area {
+                            Some(a) if self.pinned.is_some_and(|p| p.matches(*a)) => {
+                                format!("{suffix} ✓")
+                            }
+                            Some(_) => format!("{suffix} ↕"),
+                            None => suffix.into(),
+                        };
+                        (*x, *y, text, area.is_some())
+                    })
+                })
+                .collect(),
+        );
+    }
+
+    pub fn handle(&mut self, vk: u16, router: &mut Router) -> bool {
+        if vk == VK_ESCAPE || !self.valid() {
+            return false;
+        }
+        if vk == VK_BACK {
+            self.prefix.clear();
+        } else if (VK_A..=VK_Z).contains(&vk) && !self.badges.is_empty() {
+            self.prefix.push(vk as u8 as char);
+            if let Some(i) = self.badges.iter().position(|b| b.2 == self.prefix) {
+                if let Some(area) = self.badges[i].3 {
+                    router.toggle(self.target as usize, area);
+                } else {
+                    let _ = self.select.send(i);
+                }
+                return false;
+            }
+            if !self.badges.iter().any(|b| b.2.starts_with(&self.prefix)) {
+                self.prefix.clear();
+            }
+        } else {
+            return true;
+        }
+        self.redraw();
+        true
+    }
+}
+
+impl Drop for Hints {
+    fn drop(&mut self) {
+        // SAFETY: owner outlives this mode; channel closure cancels the worker.
+        unsafe {
+            KillTimer(self.owner, TIMER);
+        }
+    }
+}

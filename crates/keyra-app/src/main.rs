@@ -1,0 +1,74 @@
+#![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use keyra_core::Menu;
+use keyra_windows::Shortcut;
+use serde::Deserialize;
+
+const DEFAULTS: &str = include_str!("../../../config/default.toml");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    shortcut: String,
+    #[serde(default)]
+    hyper: bool,
+    #[serde(default)]
+    extended_shortcuts: bool,
+    commands: Vec<String>,
+}
+
+fn parse(text: &str) -> Result<(Shortcut, Menu, bool, bool), String> {
+    let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    let shortcut = match config.shortcut.as_str() {
+        "Alt+Space" => Shortcut::AltSpace,
+        "Ctrl+Alt+Space" => Shortcut::CtrlAltSpace,
+        other => return Err(format!("Unsupported shortcut: {other}")),
+    };
+    Ok((
+        shortcut,
+        Menu::from_names(&config.commands)?,
+        config.hyper,
+        config.extended_shortcuts,
+    ))
+}
+
+fn run() -> Result<(), String> {
+    let text = match std::env::args_os().nth(1) {
+        Some(path) => {
+            std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {path:?}: {e}"))?
+        }
+        None => DEFAULTS.into(),
+    };
+    let (shortcut, menu, hyper, extended) = parse(&text)?;
+    keyra_windows::run(shortcut, &menu, hyper, extended)
+}
+
+fn main() -> std::process::ExitCode {
+    if let Err(error) = run() {
+        eprintln!("Keyra: {error}");
+        #[cfg(not(debug_assertions))]
+        keyra_windows::report_error(&error);
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_config_is_usable() {
+        let (_, menu, hyper, extended) = parse(DEFAULTS).unwrap();
+        assert!(!extended);
+        assert!(!hyper);
+        assert!(menu.items().len() > 1);
+    }
+
+    #[test]
+    fn fails_on_typos_instead_of_registering_an_unexpected_key() {
+        assert!(parse(&DEFAULTS.replace("Alt+Space", "Alt+Spce")).is_err());
+        assert!(parse(&format!("{DEFAULTS}\nextra = true")).is_err());
+    }
+}
