@@ -185,7 +185,11 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                     keys[VK_H as usize] = true;
                     keys[VK_CAPITAL as usize] = true;
                 });
-                OFF_CAPS.set(false);
+                if OFF_CAPS.replace(false) && !OWNER.get().is_null() {
+                    // The native Caps down has already changed the lock. Release
+                    // that press before tapping again to restore its prior state.
+                    restore_caps();
+                }
                 mode(None);
                 unsafe {
                     // Exit the tray menu's modal loop before dispatching the toggle.
@@ -195,15 +199,12 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 return 1;
             }
             if !enabled() {
-                // Defer a plain Caps Lock until we know this isn't Caps+H.
+                // Let Windows handle Caps immediately. A different key ends
+                // the chord so an H typed later cannot switch modes.
                 if vk == VK_CAPITAL {
-                    if down {
-                        OFF_CAPS.set(true);
-                        return 1;
-                    }
-                    if OFF_CAPS.replace(false) {
-                        return tap(VK_CAPITAL);
-                    }
+                    OFF_CAPS.set(down);
+                } else if down {
+                    OFF_CAPS.set(false);
                 }
                 return unsafe { CallNextHookEx(null_mut(), code, w, l) };
             }
@@ -346,7 +347,7 @@ fn caps_h_toggles_once_across_both_release_orders() {
     set_enabled(false);
     assert!(!toggle());
     for first in [VK_H, VK_CAPITAL] {
-        assert_eq!(event(VK_CAPITAL, true), 1);
+        assert_eq!(event(VK_CAPITAL, true), isize::from(enabled()));
         assert_eq!(event(VK_H, true), 1);
         assert!(toggle());
         set_enabled(!enabled());
@@ -430,6 +431,23 @@ fn compact_layout_passes_unbound_letters_and_keeps_hint_selection() {
     }
     assert_eq!(h.event(binding(VK_F, false), true, 20), Action::OpenHints);
     assert_eq!(binding(VK_G, true), Key::Other);
+}
+
+fn restore_caps() {
+    let release = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_CAPITAL,
+                dwFlags: KEYEVENTF_KEYUP,
+                ..Default::default()
+            },
+        },
+    };
+    // Synthesized strokes are ignored by handle().
+    if unsafe { SendInput(1, &release, size_of::<INPUT>() as i32) } == 1 {
+        tap(VK_CAPITAL);
+    }
 }
 
 fn tap(key: u16) -> isize {

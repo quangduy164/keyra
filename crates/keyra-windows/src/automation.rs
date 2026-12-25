@@ -184,11 +184,14 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
             }
         }
         if let Ok(index) = selection.recv() {
-            if let Some(t) = index
+            let activated = index
                 .checked_sub(snapshot.offset)
                 .and_then(|i| snapshot.targets.get(i))
-            {
-                let _ = activate(&api, view, t);
+                .is_some_and(|t| activate(&api, view, t).unwrap_or(false));
+            if !activated && job.owner != 0 {
+                unsafe {
+                    PostMessageW(job.owner as _, crate::hints::MISSED, view.window, 0);
+                }
             }
             cached = None;
         }
@@ -589,11 +592,11 @@ fn hit_matches(api: &IUIAutomation, t: &Target) -> Result<bool> {
     }
 }
 
-fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<()> {
+fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<bool> {
     let hwnd = HWND(view.window as _);
     unsafe {
         if scroll::bounds(view.window) != Some(view.bounds) {
-            return Ok(());
+            return Ok(false);
         }
         let (x, y) = t.point;
         if t.element.CurrentBoundingRectangle()? != t.rect
@@ -603,11 +606,11 @@ fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<()> {
             || GetForegroundWindow() != hwnd.0
             || GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != hwnd.0
         {
-            return Ok(());
+            return Ok(false);
         }
         if !t.edit || t.element.SetFocus().is_err() {
-            click(x, y);
+            return Ok(click(x, y));
         }
     }
-    Ok(())
+    Ok(true)
 }

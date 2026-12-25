@@ -251,6 +251,17 @@ pub fn run(
             continue;
         }
         if msg.hwnd == popup.owner {
+            if msg.message == hints::MISSED {
+                if keyboard::enabled()
+                    && hints.is_none()
+                    && selection.is_none()
+                    && unsafe { GetForegroundWindow() as usize } == msg.wParam
+                {
+                    hints::invalidate();
+                    controls.missed_hint();
+                }
+                continue;
+            }
             if msg.message == WM_TIMER && msg.wParam != hints::TIMER {
                 controls.tick(msg.wParam);
                 continue;

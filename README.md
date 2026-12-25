@@ -18,9 +18,12 @@ Khi chưa gõ, Keyra ưu tiên ứng dụng và tệp hay dùng. Khi tìm, tên 
 
 Keyra học riêng từng từ khóa sau khi mở hoặc chuyển cửa sổ thành công. Ví dụ, mặc định `ch` ưu tiên ChatGPT hơn Google Chrome. Nếu thường chọn Chrome bằng `ch`, Chrome có thể lên đầu cho riêng `ch`. Mỗi lượt dùng giảm một nửa trọng số sau 7 ngày.
 
+Bí danh mặc định ở [config/aliases.txt](config/aliases.txt). Tùy chỉnh tại `%LOCALAPPDATA%\Keyra\aliases.txt` (UTF-8), mỗi dòng dạng `gc=Google Chrome`. Bên phải là tên ứng dụng trong danh sách Windows, không phải đường dẫn hay lệnh. Ví dụ `vs=Visual Studio 2022` thay bí danh mặc định, `vs=` bỏ bí danh này. Dòng bắt đầu bằng # được bỏ qua. Tên khớp hoàn toàn đứng trước bí danh chính xác, sau đó mới xét lịch sử. Thoát và mở lại Keyra để áp dụng ngay.
+
 Keyra lưu điểm chung và tối đa 512 cặp từ khóa–mục đã chọn trong `%LOCALAPPDATA%\Keyra\usage.tsv` trên máy. Gỡ tệp cũng xóa điểm của tệp đó. Để đặt lại toàn bộ lịch sử xếp hạng, thoát Keyra rồi xóa `usage.tsv`.
 
-- Với ứng dụng đã có cửa sổ, Keyra ưu tiên đưa cửa sổ khớp gần phía trước nhất lên và khôi phục nếu đang thu nhỏ. Nếu không tìm được cửa sổ phù hợp, Keyra khởi chạy ứng dụng.
+- **Enter** ưu tiên chuyển tới cửa sổ hoặc tab đang mở, khôi phục cửa sổ nếu đang thu nhỏ. Nếu không tìm thấy, Keyra mở ứng dụng hoặc tệp.
+- **Ctrl + Enter** trong ô tìm kiếm yêu cầu mở mới mục đang chọn, bỏ qua việc tìm cửa sổ cũ. Keyra dùng lệnh mở cửa sổ mới cho các ứng dụng được hỗ trợ như VS Code, Chrome, Edge và Firefox. Với các mục khác, Windows xử lý lệnh mở; ứng dụng chỉ cho phép một cửa sổ có thể dùng lại cửa sổ cũ. Thao tác này không tạo bản sao tệp.
 - **Đang mở**: Keyra kiểm tra lại các dòng đang hiển thị sau khoảng 2 giây, dừng khi đóng bảng. Ngoài tiêu đề và đường dẫn lúc khởi chạy, Keyra có thể nhận diện tab nền nếu trình soạn thảo hoặc trình đọc PDF cung cấp đường dẫn đầy đủ và cho phép chọn tab. Với cửa sổ Office, Keyra còn kiểm tra tiến trình nào đang giữ tệp khi tiêu đề phù hợp. Nếu không xác định được cửa sổ, Keyra dùng ứng dụng mặc định. Nhấn Esc để hủy trong lúc tìm.
 - Chọn biểu tượng thư mục **Quản lý tệp** (Tab → Enter từ ô tìm kiếm), sau đó **+ Thêm tệp** để chọn một hoặc nhiều tệp. Chọn **←** để quay lại. Xem thêm [quy tắc giao diện](design.md).
 - Bấm **Gỡ** cạnh tệp để bỏ đường dẫn khỏi danh sách. Tệp gốc vẫn còn trên máy. Có thể dùng **Tab** / **Shift + Tab** để chọn nút rồi nhấn **Enter**.
@@ -30,7 +33,7 @@ Keyra lưu điểm chung và tối đa 512 cặp từ khóa–mục đã chọn 
 
 ### Hyper Key
 
-Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc tắt Hyper. Khi Hyper tắt, nhấn rồi thả riêng Caps Lock để đổi chữ hoa. Thoát Keyra sẽ trả bàn phím về cho Windows. Menu biểu tượng **K** hiển thị trạng thái và phím tắt. Bạn cũng có thể mở menu K rồi nhấn **H**. Biểu tượng K chuyển từ xám sang xanh dương khi bật. Keyra nhớ lần bật/tắt gần nhất trong `%LOCALAPPDATA%\Keyra\hyper.txt`, kể cả khi tắt khẩn cấp. Khi truyền tệp cấu hình riêng, Keyra dùng `hyper` trong tệp và không thay đổi trạng thái đã lưu.
+Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc tắt Hyper. Khi Hyper tắt, Caps Lock đổi chữ hoa ngay lúc nhấn. Nếu nhấn tiếp H, Keyra gửi lại Caps Lock để khôi phục trạng thái chữ hoa trước đó. Thoát Keyra sẽ trả bàn phím về cho Windows. Menu biểu tượng **K** hiển thị trạng thái và phím tắt. Bạn cũng có thể mở menu K rồi nhấn **H**. Biểu tượng K chuyển từ xám sang xanh dương khi bật. Keyra nhớ lần bật/tắt gần nhất trong `%LOCALAPPDATA%\Keyra\hyper.txt`, kể cả khi tắt khẩn cấp. Khi truyền tệp cấu hình riêng, Keyra dùng `hyper` trong tệp và không thay đổi trạng thái đã lưu.
 
 | Thao tác khi bật Hyper | Kết quả |
 | --- | --- |
@@ -43,7 +46,7 @@ Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc 
 
 Nếu Caps Lock đang bật chữ hoa, tắt chữ hoa trước khi bật Hyper. Tổ hợp khác vẫn chuyển phím đi và hủy Esc. Windows có thể chặn điều hướng vào ứng dụng có quyền cao hơn Keyra.
 
-Để mở Keyra khi đăng nhập, chạy `cargo build --release --locked` rồi `.\scripts\startup.ps1`. Lối tắt trỏ đến `target\release\keyra.exe`; dùng `.\scripts\startup.ps1 -Disable` để gỡ lối tắt trước khi di chuyển dự án hoặc chạy `cargo clean`.
+Để cài hoặc cập nhật, thoát Keyra, chạy `cargo build --release --locked` rồi `.\scripts\startup.ps1`. Script chép bản phát hành vào `%LOCALAPPDATA%\Keyra\keyra.exe` và tạo lối tắt đăng nhập trỏ đến đó. Chạy bản vừa cài để dùng ngay. Di chuyển dự án hoặc chạy `cargo clean` không làm mất bản cài. Dùng `.\scripts\startup.ps1 -Disable` để chỉ gỡ lối tắt đăng nhập.
 
 Để giữ Win+Space cho Windows, thoát Keyra rồi dùng cấu hình riêng:
 
@@ -101,7 +104,7 @@ Bạn có thể bấm F ngay. Nếu vừa dùng nhãn trong 30 giây qua, lần 
 
 Bật Hyper bằng **Caps + H** nếu biểu tượng K đang xám. Trong cửa sổ cần thao tác, nhấn **Caps + F** rồi thả cả hai phím. Cũng có thể chọn **F** từ menu Keyra.
 
-- Gõ chữ trên nhãn vàng để click nút, liên kết hoặc đặt focus vào ô nhập. Không cần Enter.
+- Gõ chữ trên nhãn vàng để click nút, liên kết hoặc đặt focus vào ô nhập. Không cần Enter. Nếu mục đã di chuyển hoặc không thể chọn an toàn, Keyra hiện thông báo để bạn nhấn lại Caps + F.
 - Nhãn tím chỉ đổi vùng cuộn. Bạn vẫn gõ được ở ô nhập cũ.
 - Với nhãn hai chữ, sau phím đầu chỉ còn các chữ tiếp theo có thể chọn. **Backspace** hiện lại mọi nhãn, **Esc** hủy.
 - Keyra đọc tối đa 400 mục qua Windows UI Automation trên màn hình chứa cửa sổ đang dùng. Khi đổi cửa sổ hoặc di chuyển cửa sổ, mở lại Hint Mode. Nếu thiếu nhãn, nhấn Esc rồi chọn Mouse trong menu.

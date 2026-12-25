@@ -18,6 +18,7 @@ use windows_sys::Win32::{
 
 pub const TIMER: usize = 76;
 pub const READY: u32 = WM_APP + 7;
+pub const MISSED: u32 = WM_APP + 8;
 static REVISION: AtomicUsize = AtomicUsize::new(0);
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 

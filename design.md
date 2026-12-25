@@ -17,6 +17,7 @@ Keyra ưu tiên bàn phím. Khi bảng tìm kiếm mở, người dùng có th�
 
 - ↑ / ↓ di chuyển, quay vòng ở hai đầu. Esc đóng bảng. Tab và Shift + Tab đi qua các nút đang hiện. Viền xanh đánh dấu nút có focus.
 - Enter ở ô nhập: **Mở**, **Chuyển tới** nếu đã nhận diện cửa sổ, hoặc **Thử mở lại** nếu mất đường dẫn. Không dùng màu làm dấu hiệu duy nhất.
+- **Mở mới · Ctrl + Enter** nằm giữa chân bảng khi có kết quả và ô nhập đang được chọn. Dùng cho cả ứng dụng và tệp, bỏ qua bước tìm cửa sổ cũ. Khi chuyển sang nút quản lý bằng Tab, ẩn hướng dẫn này và không kích hoạt nút bằng Ctrl + Enter.
 - Tab → Enter từ ô nhập mở **Quản lý tệp**. Chỉ màn này có **+ Thêm tệp** và **Gỡ**. Gỡ xóa đường dẫn và điểm sử dụng khỏi Keyra, giữ tệp trên đĩa. **←** trở lại tìm kiếm.
 - Không có kết quả: gợi ý đổi từ khóa. Chưa có tệp: hướng dẫn thêm tệp. Nếu cập nhật ứng dụng lỗi, giữ danh sách cũ.
 

@@ -7,6 +7,8 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    process::Command,
     ptr::{null, null_mut},
     sync::{
         Arc,
@@ -276,6 +278,7 @@ fn parses_picker_paths_with_spaces_and_unicode() {
 }
 
 pub struct Launcher {
+    history: search::HistoryWriter,
     pending: RefCell<Option<Arc<AtomicBool>>>,
     hwnd: HWND,
     edit: HWND,
@@ -290,6 +293,7 @@ pub struct Launcher {
 impl Launcher {
     pub fn new() -> Result<Self, String> {
         load_inter();
+        let history = search::HistoryWriter::new().map_err(|e| e.to_string())?;
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -350,6 +354,7 @@ impl Launcher {
                 MODEL.with_borrow_mut(|m| m.files = files);
             }
             Ok(Self {
+                history,
                 pending: RefCell::default(),
                 hwnd,
                 edit,
@@ -452,8 +457,11 @@ impl Launcher {
     }
     fn redraw(&self) {
         self.cancel_lookup();
+        MODEL.with_borrow_mut(|m| m.error = None);
+        self.refresh_rows();
+    }
+    fn refresh_rows(&self) {
         let (files_only, footer, remove) = MODEL.with_borrow_mut(|m| {
-            m.error = None;
             let visible = &m.rows[m.top..(m.top + ROWS).min(m.rows.len())];
             if visible != m.inspecting {
                 let missing: Vec<_> = visible
@@ -633,7 +641,7 @@ impl Launcher {
             if chosen.is_none()
                 && let Some(old) = m.rows.get(m.selected)
             {
-                m.usage.forget(&old.target);
+                m.usage.forget(&old.target, &self.history);
             }
             m.files = files;
             m.inspecting.clear();
@@ -658,13 +666,18 @@ impl Launcher {
         }
         self.redraw();
     }
-    fn open(&mut self) {
+    fn open(&mut self, new_window: bool) {
         self.sync_edit();
         let Some((item, query)) =
             MODEL.with_borrow(|m| m.rows.get(m.selected).map(|i| (i.clone(), m.query.clone())))
         else {
             return;
         };
+        if new_window {
+            self.cancel_lookup();
+            self.launch_item(item, &query, true);
+            return;
+        }
         if self.pending.borrow().is_some() {
             return;
         }
@@ -696,12 +709,17 @@ impl Launcher {
     fn finish_open(&mut self, item: Item, found: Option<HWND>, query: &str) {
         if let Some(hwnd) = found {
             if crate::app_window::activate(hwnd) {
-                self.previous = null_mut();
-                self.hide();
-                MODEL.with_borrow_mut(|m| m.usage.record(&item, query));
+                self.opened(&item, query);
             } else {
                 self.error("Không chuyển được cửa sổ. Nhấn Enter để thử lại.");
             }
+            return;
+        }
+        self.launch_item(item, query, false);
+    }
+    fn launch_item(&mut self, item: Item, query: &str, new_window: bool) {
+        if new_window && window_command(&item).is_some_and(|mut cmd| cmd.spawn().is_ok()) {
+            self.opened(&item, query);
             return;
         }
         // Open only an enumerated Shell target or user-selected absolute path.
@@ -724,10 +742,13 @@ impl Launcher {
                 "Không mở được mục này. Kiểm tra ứng dụng mặc định."
             });
         } else {
-            self.previous = null_mut();
-            self.hide();
-            MODEL.with_borrow_mut(|m| m.usage.record(&item, query));
+            self.opened(&item, query);
         }
+    }
+    fn opened(&mut self, item: &Item, query: &str) {
+        self.previous = null_mut();
+        self.hide();
+        MODEL.with_borrow_mut(|m| m.usage.record(item, query, &self.history));
     }
     fn error(&self, message: &'static str) {
         MODEL.with_borrow_mut(|m| m.error = Some(message));
@@ -823,7 +844,9 @@ impl Launcher {
                         }
                     });
                     if visible {
-                        self.redraw();
+                        // Catalog refreshes aren't user input. Keep the chosen
+                        // document and its lookup deadline until it resolves.
+                        self.refresh_rows();
                     }
                 }
                 CHANGED => {
@@ -867,18 +890,21 @@ impl Launcher {
             }
             return true;
         }
+        if msg.message == WM_KEYDOWN && msg.wParam as u16 == VK_RETURN {
+            if msg.lParam & (1 << 30) == 0 {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+                if msg.hwnd == self.edit {
+                    self.open(ctrl);
+                } else if !ctrl {
+                    self.action(unsafe { GetDlgCtrlID(msg.hwnd) } as usize);
+                }
+            }
+            return true;
+        }
         if msg.hwnd != self.edit {
-            if msg.message == WM_KEYDOWN {
-                if msg.wParam as u16 == VK_ESCAPE {
-                    self.hide();
-                    return true;
-                }
-                if msg.wParam as u16 == VK_RETURN {
-                    if msg.lParam & (1 << 30) == 0 {
-                        self.action(unsafe { GetDlgCtrlID(msg.hwnd) } as usize);
-                    }
-                    return true;
-                }
+            if msg.message == WM_KEYDOWN && msg.wParam as u16 == VK_ESCAPE {
+                self.hide();
+                return true;
             }
             return false;
         }
@@ -886,8 +912,6 @@ impl Launcher {
             let vk = msg.wParam as u16;
             match vk {
                 VK_ESCAPE => self.hide(),
-                VK_RETURN if msg.lParam & (1 << 30) == 0 => self.open(),
-                VK_RETURN => (),
                 VK_UP | VK_DOWN => {
                     self.sync_edit();
                     MODEL.with_borrow_mut(|m| m.step(vk == VK_DOWN));
@@ -900,6 +924,106 @@ impl Launcher {
         false
     }
 }
+fn file_handler(file: &Path) -> Option<PathBuf> {
+    let ext = wide(&format!(".{}", file.extension()?.to_str()?));
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NOTRUNCATE,
+            ASSOCSTR_EXECUTABLE,
+            ext.as_ptr(),
+            w!("open"),
+            buf.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if hr != 0 || len < 2 {
+        return None;
+    }
+    Some(String::from_utf16(&buf[..len as usize - 1]).ok()?.into())
+}
+
+fn window_command(item: &Item) -> Option<Command> {
+    if item.app {
+        let id = item.target.strip_prefix("shell:AppsFolder\\")?;
+        window_args(Path::new(item.executable.as_ref()?), Some(id), None)
+    } else {
+        let file = Path::new(&item.target);
+        let cmd = window_args(&file_handler(file)?, None, Some(file))?;
+        // Editors may silently create a new document for a missing path.
+        file.is_file().then_some(cmd)
+    }
+}
+
+fn window_args(exe: &Path, app_id: Option<&str>, file: Option<&Path>) -> Option<Command> {
+    if !exe.is_absolute() {
+        return None;
+    }
+    let mut cmd = Command::new(exe);
+    // Preserve Shell arguments for private browsing, profiles and web apps.
+    match (
+        exe.file_name()?.to_str()?.to_ascii_lowercase().as_str(),
+        app_id,
+    ) {
+        ("chrome.exe", None | Some("Chrome"))
+        | ("msedge.exe", None | Some("MSEdge"))
+        | ("brave.exe", None | Some("Brave"))
+        | ("code.exe" | "code - insiders.exe" | "cursor.exe" | "windsurf.exe", _) => {
+            cmd.arg("--new-window");
+        }
+        ("firefox.exe", None | Some("308046B0AF4A39CB")) => {
+            cmd.arg("-new-window");
+            if file.is_none() {
+                cmd.arg("about:blank");
+            }
+        }
+        ("notepad++.exe", _) => {
+            cmd.arg("-multiInst");
+        }
+        _ => return None,
+    }
+    cmd.args(file);
+    Some(cmd)
+}
+
+#[test]
+fn new_window_preserves_file_argument_and_special_shortcuts() {
+    let file = Path::new(r"C:\Tài liệu\a & b.txt");
+    let cmd = window_args(Path::new(r"C:\VS Code\Code.exe"), None, Some(file)).unwrap();
+    assert!(
+        cmd.get_args()
+            .eq([std::ffi::OsStr::new("--new-window"), file.as_os_str()])
+    );
+    let browser = Path::new(r"C:\Browser\chrome.exe");
+    assert!(window_args(browser, Some("Chrome"), None).is_some());
+    assert!(window_args(browser, Some("Chrome.Profile2"), None).is_none());
+    assert!(window_args(Path::new(r"C:\other.exe"), None, Some(file)).is_none());
+}
+
+#[test]
+#[ignore = "desktop integration: opens a non-activating launcher window"]
+fn catalog_update_preserves_document_request_until_query_changes() {
+    let mut launcher = Launcher::new().unwrap();
+    unsafe {
+        ShowWindow(launcher.hwnd, SW_SHOWNA);
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    launcher.pending.replace(Some(cancelled.clone()));
+    launcher.error("Đang tìm cửa sổ tài liệu…");
+    let refresh = MSG {
+        hwnd: launcher.hwnd,
+        message: RESULTS,
+        ..Default::default()
+    };
+    assert!(launcher.process(&refresh));
+    assert!(!cancelled.load(Ordering::Acquire));
+    assert!(MODEL.with_borrow(|m| m.error.is_some()));
+    launcher.query("other".into());
+    assert!(cancelled.load(Ordering::Acquire));
+    assert!(MODEL.with_borrow(|m| m.error.is_none()));
+}
+
 #[test]
 #[ignore = "release benchmark; shows the launcher on the interactive desktop"]
 fn bench_launcher_ui() {
@@ -1212,11 +1336,19 @@ fn draw(dc: HDC, r: RECT, m: &Model) {
                     key(46, 22, "↓");
                     text(
                         "Di chuyển",
-                        rect(76, footer, 140, FOOTER_H),
+                        rect(76, footer, 86, FOOTER_H),
                         small,
                         MUTED,
                         DT_LEFT,
                     );
+                    text(
+                        "Mở mới",
+                        rect(166, footer, 64, FOOTER_H),
+                        small,
+                        MUTED,
+                        DT_RIGHT,
+                    );
+                    key(239, 90, "Ctrl + Enter");
                 }
                 m.rows
                     .get(m.selected)

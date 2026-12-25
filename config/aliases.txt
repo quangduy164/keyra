@@ -1,0 +1,4 @@
+vs=Visual Studio Code
+vsc=Visual Studio Code
+vscode=Visual Studio Code
+vs code=Visual Studio Code

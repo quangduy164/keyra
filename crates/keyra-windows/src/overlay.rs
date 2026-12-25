@@ -169,12 +169,12 @@ impl Overlay {
     }
 }
 
-pub fn click(x: i32, y: i32) {
+pub fn click(x: i32, y: i32) -> bool {
     // SAFETY: coordinates are in physical pixels; check cursor before clicking.
     unsafe {
         let mut p = POINT::default();
         if SetCursorPos(x, y) == 0 || GetCursorPos(&mut p) == 0 || (p.x, p.y) != (x, y) {
-            return;
+            return false;
         }
         let clicks = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
             r#type: INPUT_MOUSE,
@@ -186,8 +186,10 @@ pub fn click(x: i32, y: i32) {
             },
         });
         let size = size_of::<INPUT>() as i32;
-        if SendInput(2, clicks.as_ptr(), size) == 1 {
-            SendInput(1, &clicks[1], size);
+        match SendInput(2, clicks.as_ptr(), size) {
+            2 => true,
+            1 => SendInput(1, &clicks[1], size) == 1,
+            _ => false,
         }
     }
 }

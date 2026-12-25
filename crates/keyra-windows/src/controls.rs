@@ -10,6 +10,7 @@ use windows_sys::Win32::{
 };
 
 const PREFETCH: usize = 82;
+const NOTICE: usize = 83;
 pub const PREFETCH_MS: u32 = 25;
 pub const HELP: usize = 81;
 
@@ -78,6 +79,7 @@ impl Controls {
         }
     }
     fn hide(&mut self) {
+        self.timer(NOTICE, 0);
         self.timer(PREFETCH, 0);
         self.timer(HELP, 0);
         self.armed = false;
@@ -97,6 +99,22 @@ impl Controls {
         self.reset();
         self.recent_hint = Some(Instant::now());
     }
+    pub fn missed_hint(&mut self) {
+        if self.mouse.is_some() || self.armed || self.help.is_some() || self.wheel.is_some() {
+            return;
+        }
+        if let Some(view) = Overlay::hints() {
+            let screen = view.screen();
+            view.display(vec![(
+                screen.width / 2,
+                screen.height - 84,
+                "Không chọn được mục · Nhấn Caps + F để quét lại".into(),
+                crate::overlay::BadgeKind::Message,
+            )]);
+            self.help = Some(view);
+            self.timer(NOTICE, 1400);
+        }
+    }
     pub fn mouse(&mut self) -> bool {
         self.reset();
         self.mouse = Overlay::panel(true).map(Mouse::new);
@@ -104,6 +122,12 @@ impl Controls {
     }
     pub fn tick(&mut self, id: usize) {
         match id {
+            NOTICE => {
+                self.timer(NOTICE, 0);
+                if !self.armed {
+                    self.help = None;
+                }
+            }
             PREFETCH if self.armed => {
                 self.timer(PREFETCH, 0);
                 self.scanner.prepare();

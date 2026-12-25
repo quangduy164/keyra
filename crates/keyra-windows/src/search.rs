@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub struct Entry {
     lower: String,
     initials: String,
+    aliases: Vec<String>,
     pub name: String,
     pub target: String,
     pub app: bool,
@@ -26,6 +27,42 @@ pub struct Entry {
     pub logo: Option<PathBuf>,
 }
 pub type Item = std::sync::Arc<Entry>;
+
+// Aliases can only refer to names in the enumerated application catalog.
+// Resolve collisions by keyword: a local entry overrides a shipped one.
+fn aliases(local: &str) -> BTreeMap<String, Vec<String>> {
+    let mut names = BTreeMap::new();
+    for line in include_str!("../../../config/aliases.txt")
+        .lines()
+        .chain(local.trim_start_matches('\u{feff}').lines())
+    {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((key, name)) = line.split_once('=') else {
+            continue;
+        };
+        let key = fold(key.trim());
+        if !key.is_empty() {
+            names.insert(key, fold(name.trim()));
+        }
+    }
+    let mut result = BTreeMap::<String, Vec<String>>::new();
+    for (key, name) in names {
+        if !name.is_empty() {
+            result.entry(name).or_default().push(key);
+        }
+    }
+    result
+}
+
+fn apply_aliases(apps: &mut [Item], by_name: &BTreeMap<String, Vec<String>>) {
+    for app in apps {
+        if let Some(keys) = by_name.get(&app.lower) {
+            std::sync::Arc::make_mut(app).aliases = keys.clone();
+        }
+    }
+}
 
 fn fold(text: &str) -> String {
     text.chars()
@@ -68,6 +105,7 @@ impl Entry {
             name,
             lower,
             initials,
+            aliases: Vec::new(),
             target,
             app,
             executable,
@@ -83,32 +121,31 @@ impl Entry {
         indices: &mut Vec<u32>,
     ) -> Option<(u8, i64)> {
         let lower = self.lower.as_str();
-        let code_alias = self.app
-            && lower == "visual studio code"
-            && ("vs code".starts_with(q) || "vscode".starts_with(q));
         let class = if lower == q {
             0
-        } else if lower.starts_with(q) || code_alias {
+        } else if self.aliases.iter().any(|a| a == q) {
             1
-        } else if self.app && self.initials.starts_with(q) {
+        } else if lower.starts_with(q) || self.aliases.iter().any(|a| a.starts_with(q)) {
             2
+        } else if self.app && self.initials.starts_with(q) {
+            3
         } else if lower
             .split(|c: char| !c.is_alphanumeric())
             .any(|s| s.starts_with(q))
         {
-            3
-        } else if lower.contains(q) {
             4
+        } else if lower.contains(q) {
+            5
         } else if q.contains(char::is_whitespace) && q.split_whitespace().all(|s| lower.contains(s))
         {
-            5
+            6
         } else if needle.len() >= 2 {
             // A boundary bonus alone can favor "slow-long-key" over "Slack"
             // for "slk". Prefer compact matches even within long titles.
             indices.clear();
             let quality = matcher.fuzzy_indices(Utf32Str::new(lower, buf), needle, indices)?;
             let gaps = indices.last()? - indices.first()? + 1 - indices.len() as u32;
-            return Some((6, i64::from(quality) - 2 * i64::from(gaps)));
+            return Some((7, i64::from(quality) - 2 * i64::from(gaps)));
         } else {
             return None;
         };
@@ -117,6 +154,52 @@ impl Entry {
 }
 
 type Counts = BTreeMap<String, (u64, f64)>;
+
+// One writer owns the temporary file. Every message is a complete snapshot,
+// so a burst can skip intermediate writes without losing a selection.
+pub struct HistoryWriter {
+    tx: Option<Sender<String>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HistoryWriter {
+    pub fn new() -> io::Result<Self> {
+        Self::start(data_path("usage.tsv")?)
+    }
+
+    fn start(path: PathBuf) -> io::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("keyra-history".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let latest = rx.try_iter().last().unwrap_or(first);
+                    if let Err(error) = write_list(path.clone(), latest) {
+                        eprintln!("Keyra: cannot write usage history: {error}");
+                    }
+                }
+            })?;
+        Ok(Self {
+            tx: Some(tx),
+            worker: Some(worker),
+        })
+    }
+
+    fn save(&self, usage: &Usage) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(usage.serialize());
+        }
+    }
+}
+
+impl Drop for HistoryWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Usage {
@@ -219,9 +302,9 @@ impl Usage {
             !counts.is_empty()
         });
     }
-    pub fn forget(&mut self, target: &str) {
+    pub fn forget(&mut self, target: &str, history: &HistoryWriter) {
         self.remove(target);
-        self.persist();
+        history.save(self);
     }
     fn learn(&mut self, item: &Item, query: &str, time: u64) {
         self.add(item, time);
@@ -231,12 +314,12 @@ impl Usage {
             self.trim_history();
         }
     }
-    pub fn record(&mut self, item: &Item, query: &str) {
+    pub fn record(&mut self, item: &Item, query: &str, history: &HistoryWriter) {
         if item.target.contains(['\n', '\r', '\t']) {
             return;
         }
         self.learn(item, query, now());
-        self.persist();
+        history.save(self);
     }
     fn serialize(&self) -> String {
         use std::fmt::Write;
@@ -250,11 +333,6 @@ impl Usage {
             }
         }
         body
-    }
-    fn persist(&self) {
-        if let Ok(path) = data_path("usage.tsv") {
-            let _ = write_list(path, self.serialize());
-        }
     }
 }
 
@@ -295,10 +373,10 @@ pub fn rank(apps: &[Item], files: &[Item], query: &str, usage: &Usage) -> Vec<It
         // choices may cross match classes but never outrank an exact name.
         let promoted = affinity >= 1.25;
         (
-            if class == 0 {
-                0
+            if class <= 1 {
+                class
             } else if promoted {
-                1
+                2
             } else {
                 class + 1
             },
@@ -411,6 +489,10 @@ fn apps() -> Result<Vec<Item>> {
             out.push(entry);
         }
     }
+    let local = data_path("aliases.txt")
+        .and_then(fs::read_to_string)
+        .unwrap_or_default();
+    apply_aliases(&mut out, &aliases(&local));
     Ok(out)
 }
 pub fn file(path: &Path) -> Option<Item> {
@@ -788,7 +870,7 @@ mod tests {
     }
     #[test]
     fn vs_code_and_leading_initials_beat_visual_studio_tools() {
-        let apps = [
+        let mut apps = [
             "Visual Studio Code",
             "Visual Studio 2022",
             "Visual Studio Installer",
@@ -799,6 +881,7 @@ mod tests {
         ]
         .map(|name| Entry::indexed(name.into(), name.into(), true, None));
         let mut usage = Usage::default();
+        apply_aliases(&mut apps, &aliases(""));
         for app in &apps[1..] {
             usage.add(app, now());
         }
@@ -809,6 +892,45 @@ mod tests {
         assert_eq!(rows[..3], apps[..3]);
         assert_eq!(rank(&apps, &[], "vs 2022", &usage)[0], apps[3]);
     }
+    #[test]
+    fn local_alias_overrides_defaults_without_changing_other_queries() {
+        let mut apps = ["Visual Studio Code", "Visual Studio 2022", "Google Chrome"]
+            .map(|name| Entry::indexed(name.into(), name.into(), true, None));
+        apply_aliases(
+            &mut apps,
+            &aliases(" VS =Visual Studio 2022\ngc=Google Chrome\ninvalid"),
+        );
+        let usage = Usage::default();
+        for (query, i) in [("vs", 1), ("vsc", 0), ("gc", 2)] {
+            assert_eq!(rank(&apps, &[], query, &usage)[0], apps[i]);
+        }
+    }
+
+    #[test]
+    fn history_flushes_last_snapshot_on_close() {
+        let path = std::env::temp_dir().join(format!(
+            "keyra-history-{}-{}.tsv",
+            std::process::id(),
+            now()
+        ));
+        let mut usage = Usage::default();
+        let item = Entry::indexed("Editor".into(), "editor".into(), true, None);
+        let other = Entry::indexed("Removed".into(), "removed".into(), true, None);
+        {
+            let writer = HistoryWriter::start(path.clone()).unwrap();
+            usage.record(&other, "rm", &writer);
+            for _ in 0..20 {
+                usage.record(&item, "ed", &writer);
+            }
+            usage.forget(&other.target, &writer);
+        }
+        let body = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(body, usage.serialize());
+        assert!(!body.contains("removed"));
+        assert!(Usage::parse(&body).queries["ed"]["editor"].1 > 19.);
+    }
+
     #[test]
     fn query_learning_survives_reload_without_overriding_exact_names() {
         let apps = ["ChatGPT", "Google Chrome", "Chat"]
