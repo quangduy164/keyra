@@ -19,8 +19,7 @@ export class Launcher {
             return;
         }
         const flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE;
-        const proc = Gio.Subprocess.new(['/usr/bin/python3', '/usr/share/keyra/launcher.py',
-            '--shell'], flags);
+        const proc = Gio.Subprocess.new(['/usr/bin/keyra', 'launcher', '--shell'], flags);
         this.proc = proc;
         this.pid = Number(proc.get_identifier());
         const output = proc.get_stdin_pipe();

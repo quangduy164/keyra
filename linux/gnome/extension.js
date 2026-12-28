@@ -106,15 +106,10 @@ export default class Keyra extends Extension {
             console.warn('Keyra: accelerator unavailable: ' + name);
     }
 
-    _chord(mod, key) {
+    _tapCapsLock() {
         const time = GLib.get_monotonic_time();
-        const {PRESSED, RELEASED} = Clutter.KeyState;
-        if (mod)
-            this._kbd.notify_keyval(time, mod, PRESSED);
-        this._kbd.notify_keyval(time, key, PRESSED);
-        this._kbd.notify_keyval(time, key, RELEASED);
-        if (mod)
-            this._kbd.notify_keyval(time, mod, RELEASED);
+        this._kbd.notify_keyval(time, Clutter.KEY_Caps_Lock, Clutter.KeyState.PRESSED);
+        this._kbd.notify_keyval(time, Clutter.KEY_Caps_Lock, Clutter.KeyState.RELEASED);
     }
 
     _toggle(value) {
@@ -198,7 +193,7 @@ export default class Keyra extends Extension {
         this._clearWorker();
         if (cached)
             return cached;
-        const proc = Gio.Subprocess.new(['/usr/bin/python3', this.path + '/scan.py'],
+        const proc = Gio.Subprocess.new(['/usr/bin/keyra', '--scan'],
             Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE);
         return {proc, input: new Gio.DataInputStream({base_stream: proc.get_stdout_pipe()})};
     }
@@ -240,18 +235,16 @@ export default class Keyra extends Extension {
         }
     }
 
-    _endDrag(point = null) {
+    _endDrag() {
         const drag = this._drag;
         this._drag = null;
         if (!drag)
             return;
         drag.worker?.proc.force_exit();
-        const copy = drag.finish(point);
+        drag.finish();
         if (drag.focus && global.stage.get_key_focus() === drag.focus)
             global.stage.set_key_focus(null);
         drag.focus?.destroy();
-        if (copy && onWindow(drag))
-            this._chord(Clutter.KEY_Control_L, Clutter.KEY_c);
     }
 
     _tick() {
@@ -271,8 +264,8 @@ export default class Keyra extends Extension {
         if (!down) {
             this._cancelPreview();
             if (this._held && !this._used && !this._hyper)
-                this._chord(null, Clutter.KEY_Caps_Lock);
-            this._endDrag([x, y]);
+                this._tapCapsLock();
+            this._endDrag();
             this._held = 0;
             this._used = false;
             this._help?.hide();
@@ -386,7 +379,7 @@ export default class Keyra extends Extension {
         if (!this._help) {
             this._help = new St.Label({
                 text: 'KEYRA     Caps + H   ·   Bật / tắt Hyper\n\n' +
-                    'F     Chọn nhãn       Vuốt     Chọn và sao chép       ↑ ↓     Cuộn',
+                    'F     Chọn nhãn       Vuốt     Bôi đen chữ       ↑ ↓     Cuộn',
                 style: 'background-color:#f5f6fa; color:#161d30; border-radius:15px;' +
                     'padding:20px 26px; font-size:15px; font-weight:bold;',
             });

@@ -11,6 +11,14 @@ pub struct Drag {
     armed_at: std::time::Instant,
     window: HWND,
     held: bool,
+    target: Target,
+}
+
+enum Target {
+    Native,
+    Terminal(std::sync::mpsc::Receiver<bool>),
+    Hand,
+    Selecting(std::sync::mpsc::Sender<POINT>, POINT),
 }
 
 fn conflicting_input() -> bool {
@@ -25,13 +33,33 @@ fn moved(a: POINT, b: POINT) -> bool {
     a.x.abs_diff(b.x).max(a.y.abs_diff(b.y)) >= keyra_core::DRAG_PIXELS
 }
 
-// Native editors can display an arrow rather than the shared I-beam.
-// Restrict that fallback to the editable client area, never its scrollbar.
-fn text_target(control: HWND, info: &CURSORINFO) -> bool {
+fn class_name(control: HWND) -> String {
+    let mut name = [0u16; 96];
+    let n = unsafe { GetClassNameW(control, name.as_mut_ptr(), name.len() as i32) };
+    String::from_utf16_lossy(&name[..n.max(0) as usize]).to_ascii_lowercase()
+}
+
+fn in_client(control: HWND, mut p: POINT) -> bool {
+    let mut r = windows_sys::Win32::Foundation::RECT::default();
     unsafe {
-        let mut name = [0u16; 96];
-        let n = GetClassNameW(control, name.as_mut_ptr(), name.len() as i32);
-        let name = String::from_utf16_lossy(&name[..n.max(0) as usize]).to_ascii_lowercase();
+        IsWindowEnabled(control) != 0
+            && windows_sys::Win32::Graphics::Gdi::ScreenToClient(control, &mut p) != 0
+            && GetClientRect(control, &mut r) != 0
+            && (0..r.right).contains(&p.x)
+            && (0..r.bottom).contains(&p.y)
+    }
+}
+
+fn text_target(control: HWND, info: &CURSORINFO) -> bool {
+    let name = class_name(control);
+    // Classic conhost uses an arrow and can hide it while typing.
+    if name == "consolewindowclass" {
+        return in_client(control, info.ptScreenPos);
+    }
+    if info.flags != CURSOR_SHOWING {
+        return false;
+    }
+    unsafe {
         let edit = matches!(
             name.as_str(),
             "edit" | "richedit" | "richedit20a" | "richedit20w" | "richedit50w"
@@ -43,14 +71,7 @@ fn text_target(control: HWND, info: &CURSORINFO) -> bool {
         if info.hCursor == cursor(IDC_IBEAM) {
             return true;
         }
-        let mut p = info.ptScreenPos;
-        let mut r = windows_sys::Win32::Foundation::RECT::default();
-        edit && info.hCursor == cursor(IDC_ARROW)
-            && IsWindowEnabled(control) != 0
-            && windows_sys::Win32::Graphics::Gdi::ScreenToClient(control, &mut p) != 0
-            && GetClientRect(control, &mut r) != 0
-            && (0..r.right).contains(&p.x)
-            && (0..r.bottom).contains(&p.y)
+        edit && info.hCursor == cursor(IDC_ARROW) && in_client(control, info.ptScreenPos)
     }
 }
 
@@ -82,7 +103,7 @@ fn absolute(p: POINT) -> INPUT {
 }
 
 impl Drag {
-    pub fn arm() -> Option<Self> {
+    pub fn arm(scanner: &mut crate::hints::Scanner) -> Option<Self> {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
@@ -93,20 +114,35 @@ impl Drag {
                 || conflicting_input()
                 || GetAsyncKeyState(VK_LBUTTON.into()) < 0
                 || GetCursorInfo(&mut info) == 0
-                || info.flags != CURSOR_SHOWING
+                || info.flags & CURSOR_SUPPRESSED != 0
             {
                 return None;
             }
             let control = WindowFromPoint(info.ptScreenPos);
-            if GetAncestor(control, GA_ROOT) != window || !text_target(control, &info) {
+            if GetAncestor(control, GA_ROOT) != window {
                 return None;
             }
+            let target = if text_target(control, &info) {
+                Target::Native
+            } else if class_name(window) == "cascadia_hosting_window_class"
+                && in_client(window, info.ptScreenPos)
+            {
+                Target::Terminal(scanner.terminal(info.ptScreenPos))
+            } else if info.flags == CURSOR_SHOWING
+                && info.hCursor == LoadCursorW(std::ptr::null_mut(), IDC_HAND)
+                && in_client(control, info.ptScreenPos)
+            {
+                Target::Hand
+            } else {
+                return None;
+            };
             Some(Self {
                 control,
                 armed_at: std::time::Instant::now(),
                 origin: info.ptScreenPos,
                 window,
                 held: false,
+                target,
             })
         }
     }
@@ -129,15 +165,41 @@ impl Drag {
         }
     }
 
-    pub fn update(&mut self) -> Option<bool> {
+    pub fn update(&mut self, scanner: &mut crate::hints::Scanner) -> Option<bool> {
         let p = self.position()?;
         if !self.held {
             if unsafe { GetAsyncKeyState(VK_LBUTTON.into()) } < 0 {
                 return None;
             }
+            if let Target::Selecting(sender, last) = &mut self.target {
+                if p.x != last.x || p.y != last.y {
+                    sender.send(p).ok()?;
+                    *last = p;
+                }
+                return Some(true);
+            }
+            if let Target::Terminal(probe) = &self.target {
+                match probe.try_recv() {
+                    Ok(true) => self.target = Target::Native,
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                        if self.armed_at.elapsed().as_millis() < 400 =>
+                    {
+                        return Some(false);
+                    }
+                    _ => return None,
+                }
+            }
             if moved(self.origin, p) {
                 if unsafe { WindowFromPoint(self.origin) } != self.control {
                     return None;
+                }
+                if matches!(self.target, Target::Hand) {
+                    let sender = scanner.select_text(self.window, self.origin);
+                    sender.send(p).ok()?;
+                    self.target = Target::Selecting(sender, p);
+                    keyboard::dragging(true);
+                    crate::hints::invalidate();
+                    return Some(true);
                 }
                 // Replay the initial movement so the first characters aren't lost.
                 let inputs = [
@@ -158,34 +220,64 @@ impl Drag {
         }
         Some(self.held)
     }
-
-    fn release(&mut self) -> bool {
-        if self.held
-            && unsafe {
-                SendInput(
-                    1,
-                    &mouse(MOUSEEVENTF_LEFTUP, 0, 0),
-                    size_of::<INPUT>() as i32,
-                )
-            } == 1
-        {
-            self.held = false;
-            keyboard::dragging(false);
-            return true;
-        }
-        false
-    }
-
-    pub fn finish(mut self) -> bool {
-        let valid = self.held
-            && unsafe { GetAsyncKeyState(VK_LBUTTON.into()) } < 0
-            && self.position().is_some_and(|p| moved(self.origin, p));
-        self.release() && valid && unsafe { GetForegroundWindow() } == self.window
-    }
 }
 
 impl Drop for Drag {
     fn drop(&mut self) {
-        self.release();
+        if let Target::Selecting(sender, last) = &self.target {
+            if let Some(p) = self.position()
+                && (p.x != last.x || p.y != last.y)
+            {
+                let _ = sender.send(p);
+            }
+            keyboard::dragging(false);
+        }
+        if self.held {
+            let up = mouse(MOUSEEVENTF_LEFTUP, 0, 0);
+            unsafe {
+                if SendInput(1, &up, size_of::<INPUT>() as i32) == 0 {
+                    SendInput(1, &up, size_of::<INPUT>() as i32);
+                }
+            }
+            keyboard::dragging(false);
+        }
+    }
+}
+
+#[test]
+#[ignore = "set KEYRA_CONSOLE_HWND to a classic PowerShell console"]
+fn console_drag_is_limited_to_client_area() {
+    use windows_sys::Win32::UI::HiDpi::*;
+    let hwnd = std::env::var("KEYRA_CONSOLE_HWND")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap() as HWND;
+    let mut origin = POINT::default();
+    let mut rect = windows_sys::Win32::Foundation::RECT::default();
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        assert_ne!(
+            windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin),
+            0
+        );
+        assert_ne!(GetClientRect(hwnd, &mut rect), 0);
+        let mut info = CURSORINFO {
+            flags: CURSOR_SHOWING,
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            ptScreenPos: POINT {
+                x: origin.x + 10,
+                y: origin.y + 10,
+            },
+            ..Default::default()
+        };
+        assert!(text_target(hwnd, &info));
+        info.flags = 0;
+        assert!(text_target(hwnd, &info));
+        info.flags = CURSOR_SHOWING;
+        info.ptScreenPos.y = origin.y - 1;
+        assert!(!text_target(hwnd, &info));
+        info.ptScreenPos.y = origin.y + 10;
+        info.ptScreenPos.x = origin.x + rect.right;
+        assert!(!text_target(hwnd, &info));
     }
 }

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -132,6 +132,23 @@ impl Scanner {
             screen,
             revision: REVISION.load(Ordering::Relaxed),
         };
+        self.enqueue(automation::Job::Scan { view, owner, reply });
+    }
+    pub fn select_text(&mut self, window: HWND, origin: POINT) -> Sender<POINT> {
+        let (sender, positions) = mpsc::channel();
+        self.enqueue(automation::Job::SelectText {
+            window: window as usize,
+            origin,
+            positions,
+        });
+        sender
+    }
+    pub fn terminal(&mut self, point: POINT) -> Receiver<bool> {
+        let (reply, result) = mpsc::channel();
+        self.enqueue(automation::Job::Terminal { point, reply });
+        result
+    }
+    fn enqueue(&mut self, job: automation::Job) {
         if self.tx.is_none() {
             // Keep one spare slot for recovery if a provider stops responding.
             if WORKERS.load(Ordering::Relaxed) >= 2 {
@@ -153,8 +170,7 @@ impl Scanner {
             self.tx = Some(tx);
         }
         if let Some(tx) = &self.tx
-            && let Err(mpsc::TrySendError::Disconnected(_)) =
-                tx.try_send(automation::Job { view, owner, reply })
+            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(job)
         {
             self.tx = None;
         }

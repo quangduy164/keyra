@@ -249,7 +249,7 @@ fn panel_paint(dc: HDC, r: Region) {
             text(label, rect(x + 58, 45, 142, 24), FG, DT_LEFT);
         }
         text(
-            "Vuốt trên chữ để chọn · Thả Caps để sao chép",
+            "Vuốt trên chữ để bôi đen",
             rect(20, 78, 408, 32),
             MUTED,
             DT_LEFT,

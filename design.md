@@ -41,7 +41,7 @@ Trong menu, dùng H để bật/tắt Hyper, F để chọn theo nhãn và Q đ�
 
 ![Bảng hướng dẫn Caps mặc định](docs/keyra-panel.png)
 
-Sau 600 ms giữ riêng Caps, hiện bảng 448 × 122 ở 96 DPI gần cạnh dưới vùng làm việc, không chiếm focus. Góc phải ghi Caps + H để bật/tắt Hyper. Hai cột hiển thị F để chọn theo nhãn và ↑ ↓ để cuộn. Dòng cuối hướng dẫn vuốt trên chữ và thả Caps để sao chép. Thả Caps hoặc bắt đầu thao tác để ẩn.
+Sau 600 ms giữ riêng Caps, hiện bảng 448 × 122 ở 96 DPI gần cạnh dưới vùng làm việc, không chiếm focus. Góc phải ghi Caps + H để bật/tắt Hyper. Hai cột hiển thị F để chọn theo nhãn và ↑ ↓ để cuộn. Dòng cuối hướng dẫn vuốt trên chữ để bôi đen. Thả Caps hoặc bắt đầu thao tác để ẩn.
 
 ## Nhãn và thông báo
 

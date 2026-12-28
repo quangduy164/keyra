@@ -1,6 +1,6 @@
 use crate::{
     drag::Drag,
-    keyboard::{ARM, DISMISS, FINISH_DRAG},
+    keyboard::{ARM, DISMISS},
     overlay::Overlay,
     pacing::FrameClock,
 };
@@ -141,12 +141,12 @@ impl Controls {
     }
     pub fn frame(&mut self) {
         if let Some(drag) = self.drag.as_mut() {
-            match drag.update() {
+            match drag.update(&mut self.scanner) {
                 Some(true) => {
                     if self.armed || self.help.is_some() {
                         self.hide();
                     }
-                    // Windows now handles movement. Only check for cancellation.
+                    // Sample hand-cursor selections and check native drag cancellation.
                     self.clock.set(32);
                 }
                 Some(false) => self.clock.set(drag.interval()),
@@ -163,13 +163,13 @@ impl Controls {
     pub fn event(&mut self, vk: u16, down: bool) {
         match (vk, down) {
             (ARM, true) => {
-                self.drag = Drag::arm();
+                self.drag = Drag::arm(&mut self.scanner);
                 if self.drag.is_some() {
                     self.clock.set(8);
                 }
                 self.armed = true;
                 // Start early even on the first chord, but skip repeated scrolling
-                // and copying. Opening hints resets the cooldown.
+                // and selecting. Opening hints resets the cooldown.
                 if self
                     .last_caps
                     .replace(Instant::now())
@@ -179,13 +179,10 @@ impl Controls {
                 }
                 self.timer(HELP, keyra_core::HELP_MS);
             }
-            (DISMISS | FINISH_DRAG, _) => {
+            (DISMISS, _) => {
                 self.hide();
-                if let Some(drag) = self.drag.take() {
+                if self.drag.take().is_some() {
                     self.clock.set(0);
-                    if vk == FINISH_DRAG && drag.finish() {
-                        copy_selection();
-                    }
                 }
             }
             (VK_CAPITAL, false) => self.stop_wheel(),
@@ -213,47 +210,9 @@ impl Drop for Controls {
     }
 }
 
-fn pressed(vk: u16) -> bool {
-    // SAFETY: read the high bit for this virtual modifier.
-    unsafe { GetAsyncKeyState(vk.into()) < 0 }
-}
-
 fn wheel(router: &mut crate::scroll::Router, vk: u16, units: i32, start: bool) {
     let delta = if vk == VK_UP { units } else { -units };
     router.dispatch(delta, start);
-}
-
-fn copy_selection() {
-    let stroke = |w_vk, flags| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: w_vk,
-                dwFlags: flags,
-                ..Default::default()
-            },
-        },
-    };
-    let pair = [
-        stroke(VK_CONTROL, 0),
-        stroke(VK_C, 0),
-        stroke(VK_C, KEYEVENTF_KEYUP),
-        stroke(VK_CONTROL, KEYEVENTF_KEYUP),
-    ];
-    let events = if pressed(VK_CONTROL) {
-        &pair[1..3]
-    } else {
-        &pair[..]
-    };
-    // SAFETY: send a contiguous chord, balancing partially sent downs.
-    unsafe {
-        let size = size_of::<INPUT>() as i32;
-        let n = SendInput(events.len() as u32, events.as_ptr(), size) as usize;
-        if n > 0 && n < events.len() {
-            let releases = &events[n.max(events.len() - n)..];
-            SendInput(releases.len() as u32, releases.as_ptr(), size);
-        }
-    }
 }
 
 #[cfg(test)]

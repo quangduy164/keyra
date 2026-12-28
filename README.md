@@ -1,13 +1,13 @@
 # Keyra
 
-Keyra dùng chung Rust Core cho Windows và Ubuntu. Windows dùng Win32, Ubuntu dùng GNOME Shell, GTK và AT-SPI.
+Keyra dùng chung Rust Core cho Windows và Ubuntu. Windows dùng Win32, Ubuntu dùng GNOME Shell, GTK4 (gtk-rs) và AT-SPI.
 
-## Ubuntu 24.04 LTS · GNOME 46 Wayland (Preview 4)
+## Ubuntu 24.04 LTS · GNOME 46 Wayland (Preview 6)
 
 [Hướng dẫn cài đặt, cập nhật và kiểm thử Ubuntu](linux/README.md). Đóng gói trên Ubuntu bằng `sh linux/build-deb.sh`. Từ thư mục chứa gói amd64:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview4_amd64.deb
+sudo apt install ./keyra-ubuntu24.04-preview6_amd64.deb
 keyra prepare
 ```
 
@@ -50,7 +50,7 @@ Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc 
 | --- | --- |
 | Giữ Caps Lock + ↑ / ↓ | Cuộn lên / xuống |
 | Giữ Caps Lock + F | Chọn theo nhãn |
-| Giữ Caps Lock + vuốt một ngón | Chọn chữ, thả Caps để sao chép |
+| Giữ Caps Lock + vuốt một ngón | Bôi đen chữ |
 | Giữ Caps Lock một mình rồi thả | Không gửi phím |
 | Ctrl+Alt+Backspace | Tắt Hyper khẩn cấp |
 
@@ -82,13 +82,17 @@ Muốn cuộn vùng khác, nhấn **Caps + F** rồi gõ **nhãn tím ↕** trê
 
 ### Dùng với touchpad
 
-Khi Hyper bật, đặt con trỏ ở đầu đoạn chữ trong cửa sổ đang dùng. Khi con trỏ có dạng chữ I, **giữ Caps Lock, vuốt một ngón để bôi đen rồi thả Caps**. Không cần nhấn touchpad. Keyra bắt đầu kéo sau 5 pixel và gửi **Ctrl + C** khi thả Caps. Nhấn **Esc** trước khi thả Caps để hủy sao chép. Giữ Caps đứng yên chỉ hiện hướng dẫn.
+Khi Hyper bật, đặt con trỏ ở đầu đoạn chữ trong cửa sổ đang dùng. Khi con trỏ có dạng chữ I, **giữ Caps Lock, vuốt một ngón để bôi đen rồi thả Caps**. Không cần nhấn touchpad. Keyra bắt đầu kéo sau 5 pixel. Khi thả Caps, vùng chọn vẫn còn. Nhấn **Ctrl + C** nếu muốn sao chép. Giữ Caps đứng yên chỉ hiện hướng dẫn.
 
-Thao tác này cũng dùng được với chuột. Nếu ứng dụng dùng con trỏ riêng hoặc không hỗ trợ chọn chữ bằng kéo và Ctrl + C, hãy dùng chức năng sao chép của ứng dụng. Vuốt hai ngón và **Caps + ↑/↓** vẫn cuộn như cũ.
+Khi con trỏ là **bàn tay** trên liên kết hoặc tên cuộc trò chuyện, giữ Caps và vuốt qua phần chữ cần chọn. Keyra yêu cầu ứng dụng chọn chữ trực tiếp, không nhấp vào liên kết. Nếu ứng dụng không hỗ trợ chọn chữ qua Windows UI Automation, thao tác này có thể không có tác dụng.
+
+Trong **PowerShell hoặc Windows Terminal**, đặt con trỏ trong vùng lệnh rồi giữ Caps và vuốt, kể cả khi con trỏ là mũi tên. Cửa sổ console cổ điển cần bật **Properties → Options → QuickEdit Mode** để kéo chọn. Keyra không tự gửi Ctrl + C khi thả Caps.
+
+Thao tác này cũng dùng được với chuột. Nếu ứng dụng dùng con trỏ riêng hoặc không hỗ trợ chọn chữ bằng kéo, hãy dùng chức năng chọn chữ của ứng dụng. Vuốt hai ngón và **Caps + ↑/↓** vẫn cuộn như cũ.
 
 ### Hint Mode
 
-Bạn có thể bấm F ngay. Keyra đặt hẹn giờ 10 ms để quét trước ngay từ lần giữ Caps đầu tiên. Nếu bạn đang cuộn hoặc sao chép liên tiếp, Keyra bỏ qua bước quét sớm trong 3 giây sau lần giữ Caps trước. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
+Bạn có thể bấm F ngay. Keyra đặt hẹn giờ 10 ms để quét trước ngay từ lần giữ Caps đầu tiên. Nếu bạn đang cuộn hoặc bôi đen liên tiếp, Keyra bỏ qua bước quét sớm trong 3 giây sau lần giữ Caps trước. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
 
 Bật Hyper bằng **Caps + H** nếu biểu tượng K đang xám. Trong cửa sổ cần thao tác, nhấn **Caps + F** rồi thả cả hai phím. Cũng có thể chọn **F** từ menu Keyra.
 

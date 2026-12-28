@@ -1,21 +1,21 @@
 # Keyra · Ubuntu 24.04 LTS · GNOME 46 Wayland
 
-Bản thử nghiệm 4 có năm thao tác:
+Bản thử nghiệm 6 có năm thao tác:
 
 | Phím | Chức năng |
 | --- | --- |
 | Super (Win) + Space | Tìm ứng dụng và tệp. |
 | Caps + F | Gõ nhãn vàng để nhấp trái. Nhãn tím ghim hoặc bỏ ghim vùng cuộn. |
-| Giữ Caps + vuốt một ngón | Kéo chọn chữ, thả Caps để gửi Ctrl + C. |
+| Giữ Caps + vuốt một ngón | Bôi đen chữ. |
 | Caps + ↑/↓ | Cuộn trang, giữ để tăng tốc. |
 | Caps + H | Bật hoặc tắt Hyper. |
 
 ## Cài hoặc cập nhật
 
-Với Preview 1–3, chạy `keyra disable` trước khi cài. Nếu đã đổi Caps thành Super bằng Preview 1, chạy thêm `keyra caps-off` bằng bản cũ trước khi nâng cấp nếu muốn bỏ ánh xạ đó. Trong thư mục chứa gói:
+Với Preview 1–5, chạy `keyra disable` trước khi cài. Nếu đã đổi Caps thành Super bằng Preview 1, chạy thêm `keyra caps-off` bằng bản cũ trước khi nâng cấp nếu muốn bỏ ánh xạ đó. Trong thư mục chứa gói:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview4_amd64.deb
+sudo apt install ./keyra-ubuntu24.04-preview6_amd64.deb
 keyra prepare
 ```
 
@@ -31,8 +31,8 @@ keyra info
 
 ## Cách dùng
 
-- Đặt con trỏ trên chữ trong cửa sổ hiện tại, giữ Caps, di một ngón trên touchpad hoặc di chuột ít nhất 5 pixel. Không cần nhấn touchpad. Thả Caps để sao chép. Esc hủy trước khi thả. Nếu chỉ giữ Caps khoảng 600 ms, Keyra hiện hướng dẫn. Tắt Hyper bằng Caps + H thì chạm Caps để chuyển gõ hoa; vẫn dùng Caps + H để bật lại.
-- Keyra xác nhận vùng chữ qua AT-SPI, không đọc nội dung để dò chữ. Bỏ qua ô mật khẩu, nút và vùng terminal được nhận diện. Ứng dụng cần hỗ trợ bôi đen và Ctrl + C. Nếu chưa thấy bôi đen, giữ Caps thêm một chút trước khi vuốt. Nếu không di chuyển được con trỏ khi giữ phím, kiểm tra tùy chọn tắt touchpad khi gõ.
+- Đặt con trỏ trên chữ trong cửa sổ hiện tại, giữ Caps, di một ngón trên touchpad hoặc di chuột ít nhất 5 pixel. Không cần nhấn touchpad. Thả Caps để kết thúc bôi đen. Nhấn Ctrl + C nếu muốn sao chép. Nếu chỉ giữ Caps khoảng 600 ms, Keyra hiện hướng dẫn. Tắt Hyper bằng Caps + H thì chạm Caps để chuyển gõ hoa; vẫn dùng Caps + H để bật lại.
+- Keyra xác nhận vùng chữ qua AT-SPI, không đọc nội dung để dò chữ. Bỏ qua ô mật khẩu, nút và vùng terminal được nhận diện. Ứng dụng cần hỗ trợ bôi đen. Nếu chưa thấy bôi đen, giữ Caps thêm một chút trước khi vuốt. Nếu không di chuyển được con trỏ khi giữ phím, kiểm tra tùy chọn tắt touchpad khi gõ.
 - Với Caps + F, thả hai phím, đợi nhãn rồi gõ. Backspace nhập lại, Esc đóng. Một số ứng dụng thiếu thông tin AT-SPI; có thể kiểm tra Chrome tại `chrome://accessibility`.
 - Trong launcher dùng ↑/↓, Enter để mở hoặc chuyển cửa sổ, Ctrl + Enter để yêu cầu mở mới. Quản lý tệp → + Thêm tệp; Gỡ chỉ xóa khỏi danh sách. Tệp, điểm sử dụng và bí danh nằm tại `~/.config/keyra/`. Có thể thêm dòng `gc=Google Chrome` vào `aliases.txt`.
 
@@ -44,21 +44,20 @@ keyra info
 
 ## Rust Core
 
-GTK gửi danh sách ứng dụng, tệp và truy vấn cho chương trình `keyra-linux` qua đường ống riêng. Cả hai hệ điều hành dùng chung thuật toán Rust, bí danh mặc định và lịch sử có chu kỳ giảm điểm 7 ngày. Lịch sử Preview 3 được nhập từ `usage.json` nếu chưa có `usage.tsv`. Bản JSON cũ được giữ nguyên. Khi đóng gói, Rust sinh `core.js` cho GNOME từ bảng nhãn, ngưỡng kéo và tốc độ cuộn chung.
+Gói cài một chương trình Rust `/usr/bin/keyra`. Giao diện GTK4 (gtk-rs) gọi trực tiếp `keyra-core`. GNOME Shell dùng GJS để nhận phím, vẽ nhãn và chuyển cửa sổ. Tiện ích trao đổi JSON theo dòng với `keyra launcher --shell` và `keyra --scan` (AT-SPI). Không cần Python. Cả hai hệ điều hành dùng chung thuật toán Rust, bí danh mặc định và lịch sử có chu kỳ giảm điểm 7 ngày. Lịch sử Preview 3 được nhập từ `usage.json` nếu chưa có `usage.tsv`. Bản JSON cũ được giữ nguyên. Khi đóng gói, Rust sinh `core.js` cho GNOME từ bảng nhãn, ngưỡng kéo và tốc độ cuộn chung.
 
 ## Khôi phục và kiểm thử
 
 `keyra disable` tắt tiện ích, trả lại Super + Space và gỡ lớp phím đang dùng. `keyra caps-off` gỡ riêng ánh xạ Caps. Để gỡ gói chạy `sudo apt remove keyra` sau khi tắt.
 
-Cần Rust stable hỗ trợ edition 2024 và let-chains (1.88+), linker C, dpkg, libglib2.0-bin, Python GI, GTK 3, AT-SPI và Node.js 22+ cho bài thử JS. Từ thư mục gốc trên Ubuntu amd64:
+Dùng Rust stable, Node.js 22+ và các thư viện sau trên Ubuntu amd64. Chạy từ thư mục gốc:
 
 ```sh
+sudo apt install build-essential pkg-config libclang-dev libgtk-4-dev libatspi2.0-dev libxkbcommon-dev libglib2.0-bin gsettings-desktop-schemas at-spi2-core xvfb xauth dbus-daemon
 sh linux/build-deb.sh
-dpkg-deb -x target/keyra-ubuntu24.04-preview4_amd64.deb target/preview4-check
-python3 linux/test_settings.py target/preview4-check
-python3 linux/test_keyboard.py
-python3 linux/test_scan.py
-KEYRA_CORE="$PWD/target/release/keyra-linux" python3 linux/test_launcher.py
+GSETTINGS_BACKEND=memory GTK_A11Y=atspi GDK_BACKEND=x11 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 \
+  dbus-run-session -- xvfb-run -a -s "-screen 0 1024x768x24 -extension GLX" \
+  cargo test --locked -p keyra-linux -- --include-ignored
 node linux/test_drag.mjs
 ```
 

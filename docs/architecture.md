@@ -7,14 +7,14 @@ keyra (crates/keyra-app) ────► keyra-windows
        │                            │
        └─────────► keyra-core ◄─────┘
                        ▲
-GTK ← JSON lines → keyra-linux ──► core.js (lúc đóng gói GNOME)
+GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 ```
 
 - **keyra-app**: điểm khởi động, đọc TOML bằng Serde, kiểm tra phím tắt, báo lỗi cấu hình trước khi đăng ký với hệ điều hành.
 - **keyra-core**: lệnh, nhãn, xếp hạng, bí danh, lịch sử, ngưỡng kéo và tốc độ cuộn. Không gọi Win32, đọc file hoặc tạo tiến trình. Có thể kiểm thử độc lập.
 - **keyra-windows**: sở hữu cửa sổ ẩn, menu và hotkey trên cùng một thread. Giới hạn unsafe ở biên Win32. Dùng windows-sys thuộc dự án windows-rs.
 
-- **keyra-linux**: một tiến trình Rust trong mỗi phiên launcher GTK. GNOME Shell giữ phím, con trỏ và kích hoạt cửa sổ; worker AT-SPI kiểm tra điểm trước khi vẽ nhãn và trước khi nhấp. Cấu hình riêng dùng GSettings và XKB.
+- **keyra-linux**: một tệp thực thi Rust cho CLI, launcher GTK4 (gtk-rs) và tiến trình quét AT-SPI. Launcher gọi trực tiếp keyra-core. GNOME Shell giữ phím, con trỏ và kích hoạt cửa sổ; worker AT-SPI kiểm tra điểm trước khi vẽ nhãn và trước khi nhấp. Cấu hình riêng dùng GSettings và XKB.
 
 ## Vòng đời trên Windows
 
@@ -39,7 +39,9 @@ GTK ← JSON lines → keyra-linux ──► core.js (lúc đóng gói GNOME)
 
 ## Kiểm tra thủ công trước phát hành
 
-Giữ riêng Caps trên con trỏ chữ I của cửa sổ hiện tại sẽ kích hoạt drag.rs. Khi dịch ít nhất 5 pixel, SendInput phát lại vị trí ban đầu, nhấn trái và di chuyển đến điểm mới theo tọa độ toàn màn hình ảo. FINISH_DRAG khi thả Caps sẽ nhả nút rồi gửi Ctrl + C nếu vẫn ở cùng cửa sổ và cách điểm đầu ít nhất 5 pixel. DISMISS khi dùng phím khác và Drop chỉ nhả nút. Không cần hook chuột.
+Giữ riêng Caps trên con trỏ chữ I của cửa sổ hiện tại sẽ kích hoạt drag.rs. Với ConsoleWindowClass, Keyra chỉ nhận điểm trong vùng nội dung. Khi Windows Terminal không hiện con trỏ chữ I, worker UI Automation kiểm tra TermControl tại điểm bắt đầu; kết quả chỉ có hiệu lực trong lần giữ Caps đó. Khi dịch ít nhất 5 pixel, SendInput phát lại vị trí ban đầu, nhấn trái và di chuyển đến điểm mới theo tọa độ toàn màn hình ảo. Khi thả Caps hoặc dùng phím khác, DISMISS kết thúc thao tác kéo. Drop nhả nút trái và giữ nguyên vùng chọn. Không cần hook chuột.
+
+Với IDC_HAND trên chữ bấm được, worker dùng TextPattern.RangeFromPoint ở điểm đầu và điểm hiện tại, rồi gọi Select theo thứ tự hai đầu vùng chữ. Không phát sự kiện chuột nếu ứng dụng không hỗ trợ TextPattern. Mỗi lần vuốt có kênh tọa độ riêng; worker bỏ qua các điểm trung gian khi ứng dụng phản hồi chậm.
 
 Các phím cuộn và bảng hướng dẫn đi qua CONTROL_EVENT. controls.rs quản lý timer theo thời gian giữ Caps và cuộn. Kiểm tra thả Caps trước ↑/↓ có dừng cuộn và dùng lại phím mũi tên bình thường không.
 

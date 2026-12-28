@@ -1,0 +1,9 @@
+#keyra { background: #f5f6fa; color: #161d30; border: 1px solid #c8cbd8; }
+#keyra > box { margin: 14px; }
+#keyra entry { min-height: 38px; font-size: 16px; color: #161d30; background: white; }
+#keyra list { background: #f5f6fa; }
+#keyra row { color: #161d30; border-radius: 8px; padding: 8px 13px; }
+#keyra row:hover { background: #e8edf7; }
+#keyra row:selected { color: #1349a8; background: #dbe9ff; }
+#keyra #status { color: #515d75; font-size: 12px; }
+#keyra #logo { color: white; background: #2563eb; border-radius: 8px; padding: 0 12px; font-weight: bold; font-size: 18px; }

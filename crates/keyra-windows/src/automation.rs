@@ -62,7 +62,7 @@ fn bench_hint_scan() {
             // Simulate Caps held for 100 ms, independent of foreground focus.
             let lead = 100u64.saturating_sub(crate::controls::PREFETCH_MS.into());
             if i % 3 == 1 && lead > 0 {
-                tx.send(Job {
+                tx.send(Job::Scan {
                     view,
                     owner: 0,
                     reply: None,
@@ -74,7 +74,7 @@ fn bench_hint_scan() {
         let (send, results) = mpsc::channel();
         let (select, selection) = mpsc::channel();
         let start = Instant::now();
-        tx.send(Job {
+        tx.send(Job::Scan {
             view,
             owner: 0,
             reply: Some((send, selection)),
@@ -112,10 +112,95 @@ pub struct View {
     pub revision: usize,
 }
 
-pub struct Job {
-    pub view: View,
-    pub owner: usize,
-    pub reply: Option<(Sender<Vec<HintPoint>>, Receiver<usize>)>,
+pub enum Job {
+    Scan {
+        view: View,
+        owner: usize,
+        reply: Option<(Sender<Vec<HintPoint>>, Receiver<usize>)>,
+    },
+    Terminal {
+        point: POINT,
+        reply: Sender<bool>,
+    },
+    SelectText {
+        window: usize,
+        origin: POINT,
+        positions: Receiver<POINT>,
+    },
+}
+
+// Dragging a link with the mouse can navigate, download or reorder a row.
+// Ask the enclosing text provider for a selection without invoking the link.
+fn select_text(
+    api: &IUIAutomation,
+    window: usize,
+    origin: POINT,
+    positions: Receiver<POINT>,
+) -> Result<()> {
+    use TextPatternRangeEndpoint_End as END;
+    use TextPatternRangeEndpoint_Start as START;
+    let point = |p: POINT| windows::Win32::Foundation::POINT { x: p.x, y: p.y };
+    let inside = |p: POINT| unsafe {
+        GetForegroundWindow() == window as _
+            && GetAncestor(WindowFromPoint(p), GA_ROOT) == window as _
+    };
+    if !inside(origin) {
+        return Ok(());
+    }
+    unsafe {
+        let walker = api.RawViewWalker()?;
+        let mut element = api.ElementFromPoint(point(origin))?;
+        for _ in 0..24 {
+            if element.CurrentIsPassword()?.as_bool() {
+                break;
+            }
+            if let Ok(text) =
+                element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                && text.SupportedTextSelection()? != SupportedTextSelection_None
+            {
+                let anchor = text.RangeFromPoint(point(origin))?;
+                while let Ok(mut p) = positions.recv() {
+                    // The pointer can move faster than a remote provider replies.
+                    for newer in positions.try_iter() {
+                        p = newer;
+                    }
+                    if !inside(p) {
+                        break;
+                    }
+                    let end = text.RangeFromPoint(point(p))?;
+                    let range = anchor.Clone()?;
+                    if anchor.CompareEndpoints(START, &end, START)? > 0 {
+                        range.MoveEndpointByRange(END, &anchor, START)?;
+                        range.MoveEndpointByRange(START, &end, START)?;
+                    } else {
+                        range.MoveEndpointByRange(END, &end, START)?;
+                    }
+                    if !inside(origin) {
+                        break;
+                    }
+                    range.Select()?;
+                }
+                break;
+            }
+            if element.CurrentControlType()? == UIA_WindowControlTypeId {
+                break;
+            }
+            element = walker.GetParentElement(&element)?;
+        }
+    }
+    Ok(())
+}
+
+// Windows Terminal hosts tabs and terminal panes in the same XAML window.
+// Only the terminal surface may start a drag when the I-beam is missing.
+fn terminal_surface(api: &IUIAutomation, point: POINT) -> Result<bool> {
+    unsafe {
+        let hit = api.ElementFromPoint(windows::Win32::Foundation::POINT {
+            x: point.x,
+            y: point.y,
+        })?;
+        Ok(hit.CurrentClassName()? == "TermControl")
+    }
 }
 
 struct Snapshot {
@@ -152,7 +237,21 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
             }
             Err(_) => break,
         };
-        let view = job.view;
+        let (view, owner, reply) = match job {
+            Job::Scan { view, owner, reply } => (view, owner, reply),
+            Job::Terminal { point, reply } => {
+                let _ = reply.send(terminal_surface(&api, point).unwrap_or(false));
+                continue;
+            }
+            Job::SelectText {
+                window,
+                origin,
+                positions,
+            } => {
+                let _ = select_text(&api, window, origin, positions);
+                continue;
+            }
+        };
         if (view.pid != 0 && unsafe { GetForegroundWindow() } != view.window as _)
             || scroll::bounds(view.window) != Some(view.bounds)
         {
@@ -168,7 +267,7 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
             };
             cached = Some((view, Instant::now(), snapshot));
         }
-        let Some((send, selection)) = job.reply else {
+        let Some((send, selection)) = reply else {
             continue;
         };
         let Some((_, _, snapshot)) = &cached else {
@@ -177,9 +276,9 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
         if send.send(snapshot.points.clone()).is_err() {
             continue;
         }
-        if job.owner != 0 {
+        if owner != 0 {
             unsafe {
-                PostMessageW(job.owner as _, crate::hints::READY, 0, 0);
+                PostMessageW(owner as _, crate::hints::READY, 0, 0);
             }
         }
         if let Ok(index) = selection.recv() {
@@ -187,9 +286,9 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
                 .checked_sub(snapshot.offset)
                 .and_then(|i| snapshot.targets.get(i))
                 .is_some_and(|t| activate(&api, view, t).unwrap_or(false));
-            if !activated && job.owner != 0 {
+            if !activated && owner != 0 {
                 unsafe {
-                    PostMessageW(job.owner as _, crate::hints::MISSED, view.window, 0);
+                    PostMessageW(owner as _, crate::hints::MISSED, view.window, 0);
                 }
             }
             cached = None;

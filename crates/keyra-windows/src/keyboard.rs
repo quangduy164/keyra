@@ -40,7 +40,6 @@ pub const START_HINTS: u16 = 257;
 pub const CONTROL_EVENT: u32 = WM_APP + 6;
 pub const ARM: u16 = 300;
 pub const DISMISS: u16 = 301;
-pub const FINISH_DRAG: u16 = 302;
 
 pub fn dragging(value: bool) {
     DRAGGING.set(value);
@@ -232,14 +231,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 let waiting = hyper.waiting_for_chord();
                 let result = hyper.event(key, down);
                 if waiting != hyper.waiting_for_chord() {
-                    let event = if !waiting {
-                        ARM
-                    } else if vk == VK_CAPITAL && !down {
-                        FINISH_DRAG
-                    } else {
-                        DISMISS
-                    };
-                    control(event, true);
+                    control(if waiting { DISMISS } else { ARM }, true);
                 }
                 if !down && vk == VK_CAPITAL {
                     control(VK_CAPITAL, false);
@@ -320,7 +312,7 @@ fn caps_h_toggles_once_across_both_release_orders() {
 }
 
 #[test]
-fn only_uninterrupted_caps_release_can_finish_drag() {
+fn caps_release_escape_and_scroll_dismiss_drag_once() {
     set_enabled(true);
     let stroke = |vk: u16, down| {
         let data = KBDLLHOOKSTRUCT {
@@ -351,7 +343,7 @@ fn only_uninterrupted_caps_release_can_finish_drag() {
     stroke(VK_CAPITAL, true);
     stroke(VK_CAPITAL, true);
     stroke(VK_CAPITAL, false);
-    assert_eq!(events(), [ARM, FINISH_DRAG, VK_CAPITAL]);
+    assert_eq!(events(), [ARM, DISMISS, VK_CAPITAL]);
     for key in [VK_UP, VK_DOWN, VK_ESCAPE] {
         stroke(VK_CAPITAL, true);
         dragging(true);
@@ -361,7 +353,7 @@ fn only_uninterrupted_caps_release_can_finish_drag() {
         stroke(VK_CAPITAL, false);
         let keys = events();
         assert_eq!(keys[..2], [ARM, DISMISS]);
-        assert!(!keys.contains(&FINISH_DRAG));
+        assert!(!keys[2..].contains(&DISMISS));
         if key != VK_ESCAPE {
             assert_eq!(keys[2..], [key, key, VK_CAPITAL]);
         }

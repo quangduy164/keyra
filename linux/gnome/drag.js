@@ -24,12 +24,11 @@ export class Selection {
         return this.held;
     }
 
-    finish(position = null) {
+    finish() {
         this.done = true;
         if (!this.held)
-            return false;
+            return;
         this.held = false;
         this.pointer.release();
-        return position !== null && this.moved(position);
     }
 }
