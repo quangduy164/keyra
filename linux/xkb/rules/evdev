@@ -1,0 +1,4 @@
+// Keyra: keep the distribution keymap, add one opt-in option.
+! include %S/evdev
+! option = symbols
+  keyra:caps = +keyra(hyper)

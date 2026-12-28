@@ -3,3 +3,6 @@ name = "keyra-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+nucleo-matcher = "0.3.1"

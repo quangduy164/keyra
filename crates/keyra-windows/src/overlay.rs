@@ -42,8 +42,8 @@ impl Overlay {
         Self::create(1)
     }
 
-    pub fn panel(mouse: bool) -> Option<Self> {
-        Self::create(if mouse { 3 } else { 2 })
+    pub fn panel() -> Option<Self> {
+        Self::create(2)
     }
 
     pub fn screen(&self) -> Region {
@@ -84,25 +84,12 @@ impl Overlay {
                 width: r.right - r.left,
                 height: r.bottom - r.top,
             };
-            if matches!(kind, 2 | 3) {
+            if kind == 2 {
                 let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(GetForegroundWindow())
                     .max(96) as i32;
-                let base = if kind == 3 {
-                    640
-                } else if crate::keyboard::extended() {
-                    520
-                } else {
-                    512
-                };
+                let (base, panel_height) = panel_size();
                 let width = (base * dpi / 96).min(info.rcWork.right - info.rcWork.left - 16);
-                let height = if kind == 3 {
-                    46
-                } else if crate::keyboard::extended() {
-                    326
-                } else {
-                    138
-                } * width
-                    / base;
+                let height = panel_height * width / base;
                 region = Region {
                     x: (info.rcWork.left + info.rcWork.right - width) / 2,
                     y: info.rcWork.bottom - height - 20,
@@ -117,10 +104,10 @@ impl Overlay {
                     | WS_EX_NOACTIVATE
                     | WS_EX_TOPMOST,
                 w!("STATIC"),
-                match kind {
-                    1 => w!("Keyra Hints"),
-                    2 => w!("Keyra Shortcuts"),
-                    _ => w!("Keyra Mouse"),
+                if kind == 1 {
+                    w!("Keyra Hints")
+                } else {
+                    w!("Keyra Shortcuts")
                 },
                 WS_POPUP,
                 0,
@@ -173,7 +160,7 @@ pub fn click(x: i32, y: i32) -> bool {
     // SAFETY: coordinates are in physical pixels; check cursor before clicking.
     unsafe {
         let mut p = POINT::default();
-        if SetCursorPos(x, y) == 0 || GetCursorPos(&mut p) == 0 || (p.x, p.y) != (x, y) {
+        if GetCursorPos(&mut p) == 0 || (p.x, p.y) != (x, y) {
             return false;
         }
         let clicks = [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP].map(|flags| INPUT {
@@ -204,17 +191,13 @@ impl Drop for Overlay {
     }
 }
 
-fn panel_paint(dc: HDC, r: Region, mouse: bool) {
-    let scale = |v: i32| {
-        v * r.width
-            / if mouse {
-                640
-            } else if crate::keyboard::extended() {
-                520
-            } else {
-                512
-            }
-    };
+fn panel_size() -> (i32, i32) {
+    (448, 122)
+}
+
+fn panel_paint(dc: HDC, r: Region) {
+    let (width, height) = panel_size();
+    let scale = |v: i32| v * r.width / width;
     let rect = |x, y, w, h| RECT {
         left: r.x + scale(x),
         top: r.y + scale(y),
@@ -224,11 +207,6 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
     // SAFETY: caller owns the paint DC. Restore its previous font before
     // freeing ours; all brushes are stock objects.
     unsafe {
-        let brush = GetStockObject(DC_BRUSH);
-        let fill = |bounds: RECT, color| {
-            SetDCBrushColor(dc, color);
-            FillRect(dc, &bounds, brush);
-        };
         let font = CreateFontW(
             -scale(15),
             0,
@@ -256,84 +234,26 @@ fn panel_paint(dc: HDC, r: Region, mouse: bool) {
                 DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | align,
             );
         };
-        let accent = ACCENT;
-        let (width, height) = if mouse {
-            (640, 46)
-        } else if crate::keyboard::extended() {
-            (520, 326)
-        } else {
-            (512, 138)
-        };
         rounded(dc, rect(0, 0, width, height), scale(16), BG, BORDER);
-        if mouse {
-            text("MOUSE", rect(16, 0, 66, 46), accent, DT_LEFT);
-            text(
-                "WASD  Di chuyển    Q / E  Click    Space  Kéo    Shift / Ctrl  Tốc độ    Esc  Thoát",
-                rect(82, 0, 553, 46),
-                FG,
-                DT_LEFT,
-            );
-        } else if !crate::keyboard::extended() {
-            text("Giữ Caps và nhấn", rect(22, 10, 230, 32), FG, DT_LEFT);
-            text(
-                "Caps + H   Bật/tắt Hyper",
-                rect(259, 10, 231, 32),
-                MUTED,
-                DT_RIGHT,
-            );
-            for (i, (key, label)) in [
-                ("W A S D", "Phím mũi tên"),
-                ("↑  ↓", "Cuộn"),
-                ("F", "Chọn theo nhãn"),
-                ("V", "Chọn và sao chép"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let x = 22 + (i as i32 % 2) * 237;
-                let y = 54 + (i as i32 / 2) * 35;
-                let bounds = rect(x, y, 66, 24);
-                rounded(dc, bounds, scale(5), KEY, BORDER);
-                text(key, bounds, ACCENT, DT_CENTER);
-                text(label, rect(x + 78, y, 150, 24), FG, DT_LEFT);
-            }
-        } else {
-            text("KEYRA    /    HYPER", rect(24, 0, 200, 56), accent, DT_LEFT);
-            text("Giữ Caps Lock + phím", rect(220, 0, 276, 56), FG, DT_RIGHT);
-            fill(rect(24, 55, 472, 1), LINE);
-            for (i, (key, label)) in [
-                ("WASD", "Phím mũi tên"),
-                ("↑ / ↓", "Cuộn lên / xuống"),
-                ("Shift ↑/↓", "Cuộn nhanh"),
-                ("R / T", "Đầu / cuối trang"),
-                ("Z / X", "Lùi / tiến trang"),
-                ("F", "Chọn theo nhãn"),
-                ("M", "Điều khiển chuột"),
-                ("V", "Chọn văn bản"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let x = 24 + (i as i32 / 4) * 244;
-                let y = 72 + (i as i32 % 4) * 49;
-                fill(rect(x, y, 76, 32), KEY);
-                text(key, rect(x, y, 76, 32), accent, DT_CENTER);
-                text(label, rect(x + 86, y, 148, 32), FG, DT_LEFT);
-            }
-            fill(rect(24, 270, 472, 1), LINE);
-            text(
-                "Thả Caps Lock để đóng",
-                rect(24, 270, 210, 56),
-                accent,
-                DT_LEFT,
-            );
-            text(
-                "Caps + H   Bật/tắt Hyper",
-                rect(234, 270, 262, 56),
-                FG,
-                DT_RIGHT,
-            );
+        text("Giữ Caps", rect(20, 8, 150, 30), FG, DT_LEFT);
+        text(
+            "Caps + H   Bật/tắt Hyper",
+            rect(186, 8, 242, 30),
+            MUTED,
+            DT_RIGHT,
+        );
+        for (x, key, label) in [(20, "F", "Chọn theo nhãn"), (240, "↑  ↓", "Cuộn trang")] {
+            let bounds = rect(x, 45, 48, 24);
+            rounded(dc, bounds, scale(5), KEY, BORDER);
+            text(key, bounds, ACCENT, DT_CENTER);
+            text(label, rect(x + 58, 45, 142, 24), FG, DT_LEFT);
         }
+        text(
+            "Vuốt trên chữ để chọn · Thả Caps để sao chép",
+            rect(20, 78, 408, 32),
+            MUTED,
+            DT_LEFT,
+        );
         SelectObject(dc, old);
         DeleteObject(font);
     }
@@ -377,8 +297,8 @@ unsafe extern "system" fn paint(
         };
         SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
         SetBkMode(dc, TRANSPARENT as i32);
-        if matches!(kind, 2 | 3) {
-            panel_paint(dc, region, kind == 3);
+        if kind == 2 {
+            panel_paint(dc, region);
             EndPaint(hwnd, &ps);
             return 0;
         }

@@ -1,5 +1,5 @@
 //! Compact tray rows, with native popup keyboard handling and dismissal.
-use crate::{HINTS, MOUSE, TOGGLE, keyboard, ui::*, wide};
+use crate::{HINTS, TOGGLE, keyboard, ui::*, wide};
 use keyra_core::{Command, Menu};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -81,16 +81,6 @@ pub fn choose(owner: HWND, commands: &Menu, active: bool) -> usize {
                     true,
                 );
                 add(HINTS, "Hint Mode (&F)", "Caps + F", active);
-                add(
-                    MOUSE,
-                    "&Mouse Mode",
-                    if keyboard::extended() {
-                        "Caps + M"
-                    } else {
-                        "M"
-                    },
-                    active,
-                );
                 add(i + 1, "Thoát Keyra", "Q", true);
             } else {
                 add(i + 1, cmd.label(), &(i + 1).to_string(), true);
@@ -126,7 +116,6 @@ pub fn mnemonic(menu: HMENU, key: usize) -> isize {
         let id = match (key as u8).to_ascii_uppercase() {
             b'H' => TOGGLE,
             b'F' => HINTS,
-            b'M' => MOUSE,
             b'Q' => quit,
             n @ b'1'..=b'3' if usize::from(n - b'0') < quit => (n - b'0') as usize,
             _ => return 0,
@@ -168,7 +157,6 @@ pub fn draw(item: &DRAWITEMSTRUCT) {
         let (title, glyph) = match id {
             TOGGLE => ("Hyper Key", "\u{e765}"),
             HINTS => ("Hint Mode", "\u{e7c9}"),
-            MOUSE => ("Mouse Mode", "\u{e962}"),
             _ if key == "Q" => ("Thoát Keyra", "\u{e8bb}"),
             _ => (name, "\u{e8a7}"),
         };

@@ -1,6 +1,17 @@
 # Keyra
 
-Launcher Windows điều khiển bằng bàn phím, viết bằng Rust và Win32.
+Keyra dùng chung Rust Core cho Windows và Ubuntu. Windows dùng Win32, Ubuntu dùng GNOME Shell, GTK và AT-SPI.
+
+## Ubuntu 24.04 LTS · GNOME 46 Wayland (Preview 4)
+
+[Hướng dẫn cài đặt, cập nhật và kiểm thử Ubuntu](linux/README.md). Đóng gói trên Ubuntu bằng `sh linux/build-deb.sh`. Từ thư mục chứa gói amd64:
+
+```sh
+sudo apt install ./keyra-ubuntu24.04-preview4_amd64.deb
+keyra prepare
+```
+
+Đăng xuất rồi đăng nhập lại. Chạy `keyra enable`, `keyra caps-on` rồi `keyra info` bằng tài khoản thường. Dùng Super + Space, Caps + F, Caps + vuốt, Caps + ↑/↓ và Caps + H.
 
 ## Chạy trên Windows x64
 
@@ -29,7 +40,7 @@ Keyra lưu điểm chung và tối đa 512 cặp từ khóa–mục đã chọn 
 - Bấm **Gỡ** cạnh tệp để bỏ đường dẫn khỏi danh sách. Tệp gốc vẫn còn trên máy. Có thể dùng **Tab** / **Shift + Tab** để chọn nút rồi nhấn **Enter**.
 - Danh sách đường dẫn được lưu tại `%LOCALAPPDATA%\Keyra\files.txt`. **Mất đường dẫn** nghĩa là không còn tìm thấy tệp ở vị trí đã lưu. Nếu đổi tên hoặc di chuyển tệp, gỡ đường dẫn cũ rồi thêm lại.
 
-Để mở menu Keyra, bấm biểu tượng **K** trên khay hệ thống hoặc dùng **Win+B** và các phím mũi tên để tới K rồi nhấn Enter. Trong menu, nhấn **H** để bật/tắt Hyper, **F** để mở Hint Mode, **M** để mở Mouse Mode hoặc **Q** để thoát Keyra. **Esc** đóng menu. Khi Hyper tắt, hai mục F và M bị vô hiệu hóa.
+Để mở menu Keyra, bấm biểu tượng **K** trên khay hệ thống hoặc dùng **Win+B** và các phím mũi tên để tới K rồi nhấn Enter. Trong menu, nhấn **H** để bật/tắt Hyper, **F** để mở Hint Mode hoặc **Q** để thoát Keyra. **Esc** đóng menu. Khi Hyper tắt, mục F bị vô hiệu hóa.
 
 ### Hyper Key
 
@@ -39,12 +50,11 @@ Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc 
 | --- | --- |
 | Giữ Caps Lock + ↑ / ↓ | Cuộn lên / xuống |
 | Giữ Caps Lock + F | Chọn theo nhãn |
-| Giữ Caps Lock + V | Bôi đen và sao chép chữ |
-| Giữ Caps Lock + W / A / S / D | Lên / trái / xuống / phải, có lặp |
+| Giữ Caps Lock + vuốt một ngón | Chọn chữ, thả Caps để sao chép |
 | Giữ Caps Lock một mình rồi thả | Không gửi phím |
 | Ctrl+Alt+Backspace | Tắt Hyper khẩn cấp |
 
-Nếu Caps Lock đang bật chữ hoa, tắt chữ hoa trước khi bật Hyper. Tổ hợp khác vẫn chuyển phím đi và hủy Esc. Windows có thể chặn điều hướng vào ứng dụng có quyền cao hơn Keyra.
+Nếu Caps Lock đang bật chữ hoa, tắt chữ hoa trước khi bật Hyper. Các phím chữ khác được chuyển đến ứng dụng đang dùng. Windows có thể chặn điều hướng vào ứng dụng có quyền cao hơn Keyra.
 
 Để cài hoặc cập nhật, thoát Keyra, chạy `cargo build --release --locked` rồi `.\scripts\startup.ps1`. Script chép bản phát hành vào `%LOCALAPPDATA%\Keyra\keyra.exe` và tạo lối tắt đăng nhập trỏ đến đó. Chạy bản vừa cài để dùng ngay. Di chuyển dự án hoặc chạy `cargo clean` không làm mất bản cài. Dùng `.\scripts\startup.ps1 -Disable` để chỉ gỡ lối tắt đăng nhập.
 
@@ -60,7 +70,7 @@ cargo run --locked -- keyra.toml
 
 ### Bảng phím tắt và cuộn trang
 
-Giữ riêng **Caps Lock** khoảng 600 ms để xem bảng phím tắt. Tiếp tục giữ Caps và nhấn W/A/S/D (mũi tên), ↑/↓ (cuộn) hoặc F (hiện nhãn) để thực hiện ngay. Thả Caps để đóng bảng. Sau khi chọn nhãn tím, nếu vẫn giữ Caps, bạn có thể nhấn ↑/↓ ngay để cuộn vùng vừa ghim.
+Giữ riêng **Caps Lock** khoảng 600 ms để xem bảng phím tắt. Tiếp tục giữ Caps và nhấn ↑/↓ (cuộn) hoặc F (hiện nhãn) để thực hiện ngay. Thả Caps để đóng bảng. Sau khi chọn nhãn tím, nếu vẫn giữ Caps, bạn có thể nhấn ↑/↓ ngay để cuộn vùng vừa ghim.
 
 **Smart Scroll:** Caps + ↑ cuộn lên, Caps + ↓ cuộn xuống. Nhấn nhanh gửi một nấc cuộn. Sau 220 ms, tốc độ cuộn tăng dần từ 7 lên 24 nấc/giây trong 1,8 giây. Thả phím để ngừng gửi lệnh cuộn. Khoảng cách thực tế tùy ứng dụng. Keyra không di chuyển chuột. Chạm riêng Caps Lock không gửi Esc.
 
@@ -70,44 +80,22 @@ Keyra ưu tiên vùng đã ghim, sau đó là vùng có focus bàn phím, rồi 
 
 Muốn cuộn vùng khác, nhấn **Caps + F** rồi gõ **nhãn tím ↕** trên vùng cần cuộn. Vùng đã ghim có dấu **✓** khi mở lại bảng nhãn. Chọn lại để bỏ ghim hoặc chọn vùng khác để đổi. Ghim được lưu riêng cho từng cửa sổ trong phiên Keyra, không theo tab. Nếu bố cục thay đổi, có thể cần chọn lại.
 
-Đặt `extended_shortcuts = true` trong cấu hình riêng nếu muốn dùng lại Caps + M (chuột), R/T (đầu/cuối), Z/X (lùi/tiến), Shift + ↑/↓ (cuộn nhanh) và chạm Caps để gửi Esc.
+### Dùng với touchpad
 
-### Mouse Mode
+Khi Hyper bật, đặt con trỏ ở đầu đoạn chữ trong cửa sổ đang dùng. Khi con trỏ có dạng chữ I, **giữ Caps Lock, vuốt một ngón để bôi đen rồi thả Caps**. Không cần nhấn touchpad. Keyra bắt đầu kéo sau 5 pixel và gửi **Ctrl + C** khi thả Caps. Nhấn **Esc** trước khi thả Caps để hủy sao chép. Giữ Caps đứng yên chỉ hiện hướng dẫn.
 
-Khi Hyper bật, mở menu từ biểu tượng **K** và nhấn **M**. Thanh hướng dẫn hiện cuối màn hình. Trong chế độ này dùng các phím sau **không cần giữ Caps Lock**:
-
-| Phím | Thao tác |
-| --- | --- |
-| W / A / S / D | Lên / trái / xuống / phải; giữ hai hướng để đi chéo |
-| Shift / Ctrl | Tăng tốc / chính xác từng pixel |
-| Q / E | Click trái / phải |
-| Space | Giữ để kéo bằng WASD, thả để đặt xuống |
-| Esc | Nhả chuột nếu đang kéo và về chế độ bàn phím |
-
-### Chọn văn bản
-
-Nhấn **Caps + V**, thả cả hai phím rồi gõ nhãn cạnh đoạn chữ. Nhấn **Enter** để sao chép và thoát, sau đó dùng **Ctrl + V** để dán. **Esc** đóng chế độ mà không ghi vào clipboard. Nếu ứng dụng hỗ trợ bôi đen, vùng chọn có thể vẫn còn sau khi thoát.
-
-| Khi đã chọn đoạn | Thao tác |
-| --- | --- |
-| W / S | Dịch đầu vùng chọn về trước / sau một ký tự |
-| A / D | Dịch cuối vùng chọn về trước / sau một ký tự |
-| Space rồi gõ nhãn thứ hai | Chọn từ đầu đoạn trước đến cuối đoạn sau trong cùng tài liệu, ví dụ nhiều dòng code |
-| L | Chuyển giữa chữ và địa chỉ nếu liên kết cung cấp URL HTTP(S) |
-| Backspace | Xóa phím nhãn hoặc quay lại danh sách nhãn |
-
-Cuối màn hình hiển thị phần đầu đoạn đang chọn. Khi điều chỉnh, Keyra chỉ yêu cầu tối đa 128 đơn vị UTF-16. Nhấn Enter để đọc và kiểm tra toàn bộ vùng chọn trước khi sao chép văn bản thuần. Mỗi nhãn là một vùng chữ do ứng dụng cung cấp, có thể là cả ô nhập. Keyra bỏ qua ô mật khẩu mà Windows nhận diện. Ảnh, PDF dạng ảnh và ứng dụng không hỗ trợ Windows UI Automation TextPattern có thể không chọn được chữ.
+Thao tác này cũng dùng được với chuột. Nếu ứng dụng dùng con trỏ riêng hoặc không hỗ trợ chọn chữ bằng kéo và Ctrl + C, hãy dùng chức năng sao chép của ứng dụng. Vuốt hai ngón và **Caps + ↑/↓** vẫn cuộn như cũ.
 
 ### Hint Mode
 
-Bạn có thể bấm F ngay. Nếu vừa dùng nhãn trong 30 giây qua, lần giữ Caps kế tiếp sẽ chuẩn bị nhãn sau khoảng 25 ms. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
+Bạn có thể bấm F ngay. Keyra đặt hẹn giờ 10 ms để quét trước ngay từ lần giữ Caps đầu tiên. Nếu bạn đang cuộn hoặc sao chép liên tiếp, Keyra bỏ qua bước quét sớm trong 3 giây sau lần giữ Caps trước. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
 
 Bật Hyper bằng **Caps + H** nếu biểu tượng K đang xám. Trong cửa sổ cần thao tác, nhấn **Caps + F** rồi thả cả hai phím. Cũng có thể chọn **F** từ menu Keyra.
 
-- Gõ chữ trên nhãn vàng để click nút, liên kết hoặc đặt focus vào ô nhập. Không cần Enter. Nếu mục đã di chuyển hoặc không thể chọn an toàn, Keyra hiện thông báo để bạn nhấn lại Caps + F.
+- Gõ chữ trên nhãn vàng để nhấp chuột trái vào nút, liên kết hoặc ô nhập. Không cần Enter. Nếu mục đã di chuyển hoặc không thể chọn an toàn, Keyra hiện thông báo để bạn nhấn lại Caps + F.
 - Nhãn tím chỉ đổi vùng cuộn. Bạn vẫn gõ được ở ô nhập cũ.
 - Với nhãn hai chữ, sau phím đầu chỉ còn các chữ tiếp theo có thể chọn. **Backspace** hiện lại mọi nhãn, **Esc** hủy.
-- Keyra đọc tối đa 400 mục qua Windows UI Automation trên màn hình chứa cửa sổ đang dùng. Khi đổi cửa sổ hoặc di chuyển cửa sổ, mở lại Hint Mode. Nếu thiếu nhãn, nhấn Esc rồi chọn Mouse trong menu.
+- Keyra lọc điểm bị cửa sổ khác hoặc thông báo, menu, hộp thoại che khi Windows nhận diện được các lớp đó. Keyra hiện tối đa 400 nhãn qua Windows UI Automation trên màn hình chứa cửa sổ đang dùng. Khi đổi cửa sổ hoặc di chuyển cửa sổ, mở lại Hint Mode. Nếu thiếu nhãn, nhấn Esc rồi dùng touchpad.
 
 ## Kiểm tra và đóng gói
 

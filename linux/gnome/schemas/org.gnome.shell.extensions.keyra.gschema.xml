@@ -1,0 +1,13 @@
+<schemalist>
+  <schema id="org.gnome.shell.extensions.keyra" path="/org/gnome/shell/extensions/keyra/">
+    <key name="hyper" type="b"><default>false</default></key>
+    <key name="ready" type="b"><default>false</default></key>
+    <key name="restore-space" type="b"><default>false</default></key>
+    <key name="keyra-launcher" type="as"><default>['&lt;Super&gt;space']</default></key>
+    <key name="keyra-hints" type="as"><default>['&lt;Mod3&gt;f']</default></key>
+    <key name="keyra-toggle" type="as"><default>['&lt;Mod3&gt;h']</default></key>
+    <key name="keyra-up" type="as"><default>['&lt;Mod3&gt;Up']</default></key>
+    <key name="keyra-down" type="as"><default>['&lt;Mod3&gt;Down']</default></key>
+    <key name="keyra-cancel" type="as"><default>['&lt;Mod3&gt;Escape']</default></key>
+  </schema>
+</schemalist>

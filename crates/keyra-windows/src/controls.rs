@@ -1,17 +1,18 @@
 use crate::{
-    keyboard::{ARM, DISMISS},
+    drag::Drag,
+    keyboard::{ARM, DISMISS, FINISH_DRAG},
     overlay::Overlay,
     pacing::FrameClock,
 };
 use std::time::Instant;
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::HWND,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 const PREFETCH: usize = 82;
 const NOTICE: usize = 83;
-pub const PREFETCH_MS: u32 = 25;
+pub const PREFETCH_MS: u32 = 10;
 pub const HELP: usize = 81;
 
 struct Scroll {
@@ -31,10 +32,10 @@ impl Scroll {
     fn advance(&mut self, elapsed: f64) -> Option<i32> {
         // A short tap sends just the initial notch. Ramp from 7 to 24
         // notches/s over the next 1.8 seconds for controlled reading.
-        let held = (elapsed - 0.22).max(0.0);
+        let held = (elapsed - f64::from(keyra_core::SCROLL_WAIT_MS) / 1000.).max(0.0);
         let dt = (held - self.previous).clamp(0.0, 0.04);
         self.previous = held;
-        self.remainder += dt * 120.0 * (7.0 + 17.0 * ease(held / 1.8));
+        self.remainder += dt * 120.0 * keyra_core::scroll_rate(held);
         // Fractional wheel messages accumulate to exact multiples of 120.
         let delta = (self.remainder / 15.0).floor() * 15.0;
         self.remainder -= delta;
@@ -48,10 +49,10 @@ pub struct Controls {
     owner: HWND,
     help: Option<Overlay>,
     armed: bool,
-    recent_hint: Option<Instant>,
+    last_caps: Option<Instant>,
     wheel: Option<Scroll>,
+    drag: Option<Drag>,
     pub clock: FrameClock,
-    mouse: Option<Mouse>,
 }
 
 impl Controls {
@@ -63,9 +64,9 @@ impl Controls {
             clock: FrameClock::new(),
             help: None,
             armed: false,
-            recent_hint: None,
+            last_caps: None,
             wheel: None,
-            mouse: None,
+            drag: None,
         }
     }
     fn timer(&self, id: usize, ms: u32) {
@@ -91,16 +92,16 @@ impl Controls {
         self.wheel = None;
     }
     pub fn reset(&mut self) {
+        self.drag = None;
         self.hide();
         self.stop_wheel();
-        self.mouse = None;
     }
     pub fn hints_requested(&mut self) {
         self.reset();
-        self.recent_hint = Some(Instant::now());
+        self.last_caps = None;
     }
     pub fn missed_hint(&mut self) {
-        if self.mouse.is_some() || self.armed || self.help.is_some() || self.wheel.is_some() {
+        if self.armed || self.help.is_some() || self.wheel.is_some() {
             return;
         }
         if let Some(view) = Overlay::hints() {
@@ -114,11 +115,6 @@ impl Controls {
             self.help = Some(view);
             self.timer(NOTICE, 1400);
         }
-    }
-    pub fn mouse(&mut self) -> bool {
-        self.reset();
-        self.mouse = Overlay::panel(true).map(Mouse::new);
-        self.mouse.is_some()
     }
     pub fn tick(&mut self, id: usize) {
         match id {
@@ -138,44 +134,60 @@ impl Controls {
                 self.armed = false;
                 self.router.prepare();
                 self.scanner.prepare();
-                self.help = Overlay::panel(false);
+                self.help = Overlay::panel();
             }
             _ => {}
         }
     }
     pub fn frame(&mut self) {
-        if let Some(mouse) = &mut self.mouse {
-            mouse.step(false);
-        } else if let Some(scroll) = &mut self.wheel {
+        if let Some(drag) = self.drag.as_mut() {
+            match drag.update() {
+                Some(true) => {
+                    if self.armed || self.help.is_some() {
+                        self.hide();
+                    }
+                    // Windows now handles movement. Only check for cancellation.
+                    self.clock.set(32);
+                }
+                Some(false) => self.clock.set(drag.interval()),
+                None => {
+                    self.drag = None;
+                    self.clock.set(0);
+                }
+            }
+        }
+        if let Some(scroll) = &mut self.wheel {
             scroll.tick(&mut self.router);
         }
     }
-    // true signals an explicit exit from Mouse Mode.
-    pub fn event(&mut self, vk: u16, down: bool) -> bool {
-        if let Some(mouse) = &mut self.mouse {
-            if vk == VK_ESCAPE && down {
-                self.reset();
-                return true;
-            }
-            mouse.event(vk, down);
-            let moving = mouse.directions.iter().any(|&v| v);
-            self.clock.set(if moving { 8 } else { 0 });
-            return false;
-        }
+    pub fn event(&mut self, vk: u16, down: bool) {
         match (vk, down) {
             (ARM, true) => {
+                self.drag = Drag::arm();
+                if self.drag.is_some() {
+                    self.clock.set(8);
+                }
                 self.armed = true;
-                // Speculate only after a recent hint, never during a navigation streak.
+                // Start early even on the first chord, but skip repeated scrolling
+                // and copying. Opening hints resets the cooldown.
                 if self
-                    .recent_hint
-                    .take()
-                    .is_some_and(|at| at.elapsed().as_secs() < 30)
+                    .last_caps
+                    .replace(Instant::now())
+                    .is_none_or(|at| at.elapsed().as_secs() >= 3)
                 {
                     self.timer(PREFETCH, PREFETCH_MS);
                 }
-                self.timer(HELP, 600);
+                self.timer(HELP, keyra_core::HELP_MS);
             }
-            (DISMISS, _) => self.hide(),
+            (DISMISS | FINISH_DRAG, _) => {
+                self.hide();
+                if let Some(drag) = self.drag.take() {
+                    self.clock.set(0);
+                    if vk == FINISH_DRAG && drag.finish() {
+                        copy_selection();
+                    }
+                }
+            }
             (VK_CAPITAL, false) => self.stop_wheel(),
             (VK_UP | VK_DOWN, true) => {
                 crate::hints::invalidate();
@@ -191,13 +203,8 @@ impl Controls {
             (VK_UP | VK_DOWN, false) if self.wheel.as_ref().is_some_and(|s| s.key == vk) => {
                 self.stop_wheel()
             }
-            (VK_R, true) => chord(VK_CONTROL, VK_HOME),
-            (VK_T, true) => chord(VK_CONTROL, VK_END),
-            (VK_Z, true) => chord(VK_MENU, VK_LEFT),
-            (VK_X, true) => chord(VK_MENU, VK_RIGHT),
             _ => {}
         }
-        false
     }
 }
 impl Drop for Controls {
@@ -212,12 +219,11 @@ fn pressed(vk: u16) -> bool {
 }
 
 fn wheel(router: &mut crate::scroll::Router, vk: u16, units: i32, start: bool) {
-    let fast = crate::keyboard::extended() && pressed(VK_SHIFT);
-    let delta = units * if fast { 4 } else { 1 } * if vk == VK_UP { 1 } else { -1 };
+    let delta = if vk == VK_UP { units } else { -units };
     router.dispatch(delta, start);
 }
 
-fn chord(modifier: u16, key: u16) {
+fn copy_selection() {
     let stroke = |w_vk, flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -229,12 +235,12 @@ fn chord(modifier: u16, key: u16) {
         },
     };
     let pair = [
-        stroke(modifier, 0),
-        stroke(key, KEYEVENTF_EXTENDEDKEY),
-        stroke(key, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-        stroke(modifier, KEYEVENTF_KEYUP),
+        stroke(VK_CONTROL, 0),
+        stroke(VK_C, 0),
+        stroke(VK_C, KEYEVENTF_KEYUP),
+        stroke(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
-    let events = if pressed(modifier) {
+    let events = if pressed(VK_CONTROL) {
         &pair[1..3]
     } else {
         &pair[..]
@@ -250,195 +256,9 @@ fn chord(modifier: u16, key: u16) {
     }
 }
 
-fn button(flags: u32, data: u32) -> bool {
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dwFlags: flags,
-                mouseData: data,
-                ..Default::default()
-            },
-        },
-    };
-    // SAFETY: one initialized mouse input.
-    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) == 1 }
-}
-
-struct Mouse {
-    _panel: Overlay,
-    directions: [bool; 4],
-    started: Instant,
-    last: Instant,
-    fraction: [f64; 2],
-    dragging: bool,
-}
-impl Mouse {
-    fn new(panel: Overlay) -> Self {
-        Self {
-            _panel: panel,
-            directions: [false; 4],
-            started: Instant::now(),
-            last: Instant::now(),
-            fraction: [0.; 2],
-            dragging: false,
-        }
-    }
-    fn release(&mut self) {
-        if self.dragging && button(MOUSEEVENTF_LEFTUP, 0) {
-            self.dragging = false;
-        }
-    }
-    fn event(&mut self, vk: u16, down: bool) {
-        if let Some(index) = [VK_W, VK_A, VK_S, VK_D].iter().position(|&v| v == vk) {
-            let start = down && !self.directions.contains(&true);
-            if start {
-                self.started = Instant::now();
-                self.fraction = [0.; 2];
-            }
-            self.directions[index] = down;
-            if start {
-                self.step(true);
-            }
-        } else if vk == VK_SPACE {
-            if !down {
-                self.release();
-            } else if !self.dragging && !pressed(VK_LBUTTON) {
-                self.dragging = button(MOUSEEVENTF_LEFTDOWN, 0);
-            }
-        } else if down && !self.dragging && matches!(vk, VK_Q | VK_E) {
-            let (press, release) = if vk == VK_Q {
-                (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
-            } else {
-                (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
-            };
-            if button(press, 0) {
-                button(release, 0);
-            }
-        }
-    }
-    fn step(&mut self, first: bool) {
-        let now = Instant::now();
-        let dt = if first {
-            0.008
-        } else {
-            (now - self.last).as_secs_f64()
-        };
-        self.last = now;
-        let (dx, dy) = movement(
-            self.directions,
-            (now - self.started).as_secs_f64(),
-            dt,
-            &mut self.fraction,
-            pressed(VK_SHIFT),
-            pressed(VK_CONTROL),
-        );
-        if dx == 0 && dy == 0 {
-            return;
-        }
-        // SAFETY: coordinates are physical screen pixels; Windows clips at edges.
-        unsafe {
-            let mut p = POINT::default();
-            if GetCursorPos(&mut p) != 0 {
-                SetCursorPos(p.x + dx, p.y + dy);
-            }
-        }
-    }
-}
-impl Drop for Mouse {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-fn ease(t: f64) -> f64 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
-
-fn movement(
-    [w, a, s, d]: [bool; 4],
-    elapsed: f64,
-    dt: f64,
-    fraction: &mut [f64; 2],
-    fast: bool,
-    precise: bool,
-) -> (i32, i32) {
-    let x = d as i32 - a as i32;
-    let y = s as i32 - w as i32;
-    let speed = if precise {
-        90.
-    } else if fast {
-        1800.
-    } else {
-        220. + 780. * ease(elapsed / 0.62)
-    };
-    let distance = speed
-        * dt.min(0.032)
-        * if x * y != 0 {
-            std::f64::consts::FRAC_1_SQRT_2
-        } else {
-            1.
-        };
-    let mut axis = |i: usize, direction: i32| {
-        if direction == 0 {
-            fraction[i] = 0.;
-            return 0;
-        }
-        let exact = fraction[i] + distance * f64::from(direction);
-        fraction[i] = exact - exact.round();
-        exact.round() as i32
-    };
-    (axis(0, x), axis(1, y))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn travel_is_independent_of_frame_spacing() {
-        let travel = |ms: u32| {
-            let mut remainder = [0.; 2];
-            (0..(960 / ms))
-                .map(|_| {
-                    movement(
-                        [false, false, false, true],
-                        1.,
-                        f64::from(ms) / 1000.,
-                        &mut remainder,
-                        false,
-                        true,
-                    )
-                    .0
-                })
-                .sum::<i32>()
-        };
-        assert_eq!(travel(8), 86);
-        assert_eq!(travel(8), travel(20));
-    }
-    #[test]
-    fn stalls_do_not_cause_jumps_and_precision_wins() {
-        let mut f = [0.; 2];
-        assert_eq!(
-            movement([true, true, true, true], 1., 0.1, &mut f, true, false),
-            (0, 0)
-        );
-        assert_eq!(
-            movement([true, false, false, true], 1., 0.008, &mut f, true, true),
-            (1, -1)
-        );
-        assert_eq!(
-            movement(
-                [false, true, false, false],
-                1.,
-                2.,
-                &mut [0.; 2],
-                false,
-                false
-            ),
-            (-32, 0)
-        );
-    }
     #[test]
     fn no_extra_scroll_on_tap_and_no_catch_up_burst() {
         let mut s = Scroll {

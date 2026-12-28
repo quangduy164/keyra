@@ -1,4 +1,7 @@
 fn main() -> std::io::Result<()> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return Ok(());
+    }
     println!("cargo:rerun-if-changed=assets/keyra.ico");
     println!("cargo:rerun-if-changed=assets/keyra-off.ico");
     winresource::WindowsResource::new()

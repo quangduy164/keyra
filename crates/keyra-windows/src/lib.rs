@@ -1,17 +1,18 @@
 //! Win32 adapter. All window and menu handles stay on the message thread.
+#![cfg(windows)]
 mod app_window;
 mod automation;
 mod controls;
 mod documents;
+mod drag;
 mod hints;
 mod keyboard;
 mod launcher;
 mod search;
-use keyboard::{START_HINTS, START_MOUSE};
+use keyboard::START_HINTS;
 mod overlay;
 mod pacing;
 mod scroll;
-mod text;
 mod tray;
 mod tray_menu;
 mod ui;
@@ -28,17 +29,12 @@ use windows_sys::{
     core::w,
 };
 
-pub enum Shortcut {
-    WinSpace,
-    AltSpace,
-    CtrlAltSpace,
-}
+pub use keyra_core::Shortcut;
 
 const HOTKEY: i32 = 1;
 const STOP: i32 = 2;
 const TOGGLE: usize = 100;
 const HINTS: usize = 102;
-const MOUSE: usize = 103;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -190,17 +186,10 @@ impl Session {
     }
 }
 
-pub fn run(
-    shortcut: Shortcut,
-    menu: &Menu,
-    hyper: bool,
-    extended: bool,
-    remember: bool,
-) -> Result<(), String> {
+pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Result<(), String> {
     let Some(_instance) = Instance::acquire()? else {
         return Ok(());
     };
-    keyboard::configure(extended);
     // SAFETY: set pixel coordinates before creating any HWND on this thread.
     unsafe {
         use windows_sys::Win32::UI::HiDpi::*;
@@ -224,7 +213,6 @@ pub fn run(
         report_error(&error);
     }
     let mut hints: Option<hints::Hints> = None;
-    let mut selection: Option<text::Selection> = None;
     let mut controls = controls::Controls::new(popup.owner);
     loop {
         let mut msg = MSG::default();
@@ -254,7 +242,6 @@ pub fn run(
             if msg.message == hints::MISSED {
                 if keyboard::enabled()
                     && hints.is_none()
-                    && selection.is_none()
                     && unsafe { GetForegroundWindow() as usize } == msg.wParam
                 {
                     hints::invalidate();
@@ -267,20 +254,14 @@ pub fn run(
                 continue;
             }
             if msg.message == keyboard::CONTROL_EVENT {
-                if keyboard::enabled() && controls.event(msg.wParam as u16, msg.lParam != 0) {
-                    keyboard::mode(None);
+                if keyboard::enabled() {
+                    controls.event(msg.wParam as u16, msg.lParam != 0);
                 }
                 continue;
             }
             if msg.message == hints::READY
                 || (msg.message == WM_TIMER && msg.wParam == hints::TIMER)
             {
-                if let Some(view) = selection.as_mut()
-                    && !view.poll()
-                {
-                    selection = None;
-                    keyboard::mode(None);
-                }
                 if let Some(view) = hints.as_mut()
                     && !view.poll(&mut controls.scanner, &mut controls.router)
                 {
@@ -291,18 +272,7 @@ pub fn run(
             }
             if msg.message == keyboard::MODE_EVENT {
                 let key = msg.wParam as u16;
-                if key == START_MOUSE && keyboard::enabled() {
-                    keyboard::mode(controls.mouse().then_some(START_MOUSE));
-                } else if let Some(view) = selection.as_mut() {
-                    if !view.handle(key) {
-                        selection = None;
-                        keyboard::mode(None);
-                    }
-                } else if key == keyboard::START_TEXT && keyboard::enabled() {
-                    controls.reset();
-                    selection = text::Selection::open(popup.owner);
-                    keyboard::mode(selection.is_some().then_some(key));
-                } else if let Some(view) = hints.as_mut() {
+                if let Some(view) = hints.as_mut() {
                     if !view.handle(key, &mut controls.router) {
                         hints = None;
                         keyboard::mode(None);
@@ -324,7 +294,6 @@ pub fn run(
             {
                 controls.reset();
                 hints = None;
-                selection = None;
                 controls.scanner = Default::default();
                 let enable = msg.message == keyboard::TOGGLE_HYPER && !keyboard::enabled();
                 if let Err(error) = session.change_hyper(enable) {
@@ -346,7 +315,6 @@ pub fn run(
         }
         controls.reset();
         hints = None;
-        selection = None;
         keyboard::mode(None);
         if msg.message == WM_HOTKEY {
             launcher.toggle();
@@ -355,13 +323,9 @@ pub fn run(
         launcher.hide();
         let active = keyboard::enabled();
         let selected = tray_menu::choose(popup.owner, menu, active);
-        if matches!(selected, HINTS | MOUSE) && active {
-            let start = match selected {
-                MOUSE => START_MOUSE,
-                _ => START_HINTS,
-            };
+        if selected == HINTS && active {
             unsafe {
-                PostMessageW(popup.owner, keyboard::MODE_EVENT, start as usize, 0);
+                PostMessageW(popup.owner, keyboard::MODE_EVENT, START_HINTS as usize, 0);
             }
             continue;
         }

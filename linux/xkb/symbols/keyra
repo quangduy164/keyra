@@ -1,0 +1,7 @@
+partial modifier_keys
+xkb_symbols "hyper" {
+    include "level5(caps_switch)"
+    // Keep Caps_Lock reachable for a virtual tap while Hyper is off.
+    replace key <I248> { type="ONE_LEVEL", [ Caps_Lock ] };
+    modifier_map Lock { <I248> };
+};

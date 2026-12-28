@@ -348,7 +348,7 @@ impl Launcher {
                 return Err("Không tạo được nút quản lý tệp".into());
             }
             let search = Search::new(hwnd as usize);
-            MODEL.with_borrow_mut(|m| m.usage = search::Usage::load());
+            MODEL.with_borrow_mut(|m| m.usage = search::HistoryWriter::load());
             let _ = search.refresh.send(());
             if let Ok(files) = search::load() {
                 MODEL.with_borrow_mut(|m| m.files = files);
@@ -641,7 +641,8 @@ impl Launcher {
             if chosen.is_none()
                 && let Some(old) = m.rows.get(m.selected)
             {
-                m.usage.forget(&old.target, &self.history);
+                m.usage.remove(&old.target);
+                self.history.save(&m.usage);
             }
             m.files = files;
             m.inspecting.clear();
@@ -681,32 +682,35 @@ impl Launcher {
         if self.pending.borrow().is_some() {
             return;
         }
-        let found = crate::app_window::find(&item);
-        if !item.app && found.is_none() {
-            let cancelled = Arc::new(AtomicBool::new(false));
-            if unsafe { SetTimer(self.hwnd, LOOKUP_TIMER, 2500, None) } != 0 {
-                if self
-                    .search
-                    .resolve
-                    .send(search::OpenRequest {
-                        item: item.clone(),
-                        query: query.clone(),
-                        cancelled: cancelled.clone(),
-                    })
-                    .is_ok()
-                {
-                    self.pending.replace(Some(cancelled));
-                    self.error("Đang tìm cửa sổ tài liệu…   Esc: hủy");
-                    return;
-                }
-                unsafe {
-                    KillTimer(self.hwnd, LOOKUP_TIMER);
-                }
-            }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let app = item.app;
+        let request = search::OpenRequest {
+            item,
+            query,
+            cancelled: cancelled.clone(),
+        };
+        if unsafe { SetTimer(self.hwnd, LOOKUP_TIMER, 2500, None) } == 0 {
+            self.error("Không thể tìm cửa sổ. Nhấn Enter để thử lại.");
+            return;
         }
-        self.finish_open(item, found, &query);
+        if self.search.resolve.send(request).is_err() {
+            unsafe {
+                KillTimer(self.hwnd, LOOKUP_TIMER);
+            }
+            self.error("Không thể tìm cửa sổ. Dùng Ctrl + Enter để mở mới.");
+            return;
+        }
+        self.pending.replace(Some(cancelled));
+        if !app {
+            self.error("Đang tìm cửa sổ tài liệu…   Esc: hủy");
+        }
     }
     fn finish_open(&mut self, item: Item, found: Option<HWND>, query: &str) {
+        #[cfg(test)]
+        if BENCH_LOOKUP.get() {
+            assert!(found.is_none());
+            return;
+        }
         if let Some(hwnd) = found {
             if crate::app_window::activate(hwnd) {
                 self.opened(&item, query);
@@ -748,7 +752,10 @@ impl Launcher {
     fn opened(&mut self, item: &Item, query: &str) {
         self.previous = null_mut();
         self.hide();
-        MODEL.with_borrow_mut(|m| m.usage.record(item, query, &self.history));
+        MODEL.with_borrow_mut(|m| {
+            m.usage.record(item, query);
+            self.history.save(&m.usage);
+        });
     }
     fn error(&self, message: &'static str) {
         MODEL.with_borrow_mut(|m| m.error = Some(message));
@@ -792,9 +799,7 @@ impl Launcher {
                         }
                         self.cancel_lookup();
                         if self.visible() && unsafe { GetForegroundWindow() } == self.hwnd {
-                            let dest = found
-                                .map(|h| h as HWND)
-                                .or_else(|| crate::app_window::find(&request.item));
+                            let dest = found.map(|h| h as HWND);
                             self.finish_open(request.item, dest, &request.query);
                         }
                     }
@@ -1022,6 +1027,70 @@ fn catalog_update_preserves_document_request_until_query_changes() {
     launcher.query("other".into());
     assert!(cancelled.load(Ordering::Acquire));
     assert!(MODEL.with_borrow(|m| m.error.is_none()));
+}
+
+#[cfg(test)]
+thread_local! { static BENCH_LOOKUP: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }
+
+#[test]
+#[ignore = "interactive: measure Enter until lookup completes, without launching anything"]
+fn bench_enter_lookup() {
+    use std::time::{Duration, Instant};
+    let mut launcher = Launcher::new().unwrap();
+    let apps = launcher
+        .search
+        .results
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let mut app = apps[0].clone();
+    let entry = Arc::make_mut(&mut app);
+    entry.target = r"shell:AppsFolder\Keyra.Nonexistent.Bench".into();
+    entry.executable = None;
+    BENCH_LOOKUP.set(true);
+    launcher.toggle();
+    for item in [
+        app,
+        search::file(Path::new(r"C:\KeyraAbsentBench.txt")).unwrap(),
+    ] {
+        let mut samples = [[0.; 30]; 2];
+        for i in 0..32 {
+            assert_eq!(unsafe { GetForegroundWindow() }, launcher.hwnd);
+            MODEL.with_borrow_mut(|m| {
+                m.rows = vec![item.clone()];
+                m.selected = 0;
+                m.top = 0;
+            });
+            let t = Instant::now();
+            launcher.open(false);
+            let blocked = t.elapsed();
+            while launcher.pending.borrow().is_some() {
+                let mut msg = MSG::default();
+                unsafe {
+                    assert!(GetMessageW(&mut msg, null_mut(), 0, 0) > 0);
+                    if !launcher.process(&msg) {
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            let elapsed = t.elapsed();
+            assert!(elapsed < Duration::from_millis(2500));
+            if i >= 2 {
+                for (times, d) in samples.iter_mut().zip([blocked, elapsed]) {
+                    times[i - 2] = d.as_secs_f64() * 1000.;
+                }
+            }
+        }
+        for (name, mut times) in ["blocked", "lookup"].into_iter().zip(samples) {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "app={} {name} n=30 median={:.3} p95={:.3} ms",
+                item.app,
+                (times[14] + times[15]) / 2.,
+                times[28]
+            );
+        }
+    }
+    launcher.hide();
 }
 
 #[test]

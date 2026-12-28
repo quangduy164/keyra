@@ -26,7 +26,6 @@ struct Target {
     element: IUIAutomationElement,
     rect: RECT,
     point: (i32, i32),
-    edit: bool,
 }
 
 #[test]
@@ -259,6 +258,42 @@ fn exposed_center(mut visible: RECT, previous: impl Iterator<Item = RECT>) -> (i
     )
 }
 
+fn contains(r: RECT, (x, y): (i32, i32)) -> bool {
+    (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+}
+
+// A web notification shares the renderer HWND with the page. Its own
+// buttons must survive, even when their centres coincide with a button below.
+struct Surface {
+    rect: RECT,
+    element: IUIAutomationElement,
+}
+
+fn exposed(api: &IUIAutomation, window: usize, t: &Target, surfaces: &[Surface]) -> bool {
+    let (x, y) = t.point;
+    unsafe {
+        let hit = WindowFromPoint(POINT { x, y });
+        if hit.is_null() || GetAncestor(hit, GA_ROOT) as usize != window {
+            return false;
+        }
+        if let Ok(native) = t.element.CachedNativeWindowHandle()
+            && !native.0.is_null()
+            && native.0 != hit
+            && IsChild(native.0, hit) == 0
+        {
+            return false;
+        }
+        for layer in surfaces.iter().filter(|s| contains(s.rect, t.point)) {
+            if !ancestor_without_intervening_action(api, &t.element, &layer.element)
+                .unwrap_or(false)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
     let View {
         window,
@@ -275,6 +310,7 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         let mut columns = scroll::Columns::default();
         let cache = api.CreateCacheRequest()?;
         scroll::cache(&cache)?;
+        cache.AddProperty(UIA_AriaRolePropertyId)?;
         for id in [UIA_ControlTypePropertyId, UIA_BoundingRectanglePropertyId] {
             cache.AddProperty(id)?;
         }
@@ -282,6 +318,20 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         let visible = api.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?;
         let enabled = api.CreatePropertyCondition(UIA_IsEnabledPropertyId, &true.into())?;
         let filter = api.CreateAndCondition(&visible, &enabled)?;
+        // Skip static text before marshalling the tree. Keep scrolling text
+        // providers; native scrolling controls are also collected above.
+        let text = api
+            .CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())?;
+        let scrollable =
+            api.CreatePropertyCondition(UIA_ScrollVerticallyScrollablePropertyId, &true.into())?;
+        // Chromium maps role=alert to UIA_Text, despite its interactive children.
+        let alert = api.CreatePropertyCondition(UIA_AriaRolePropertyId, &"alert".into())?;
+        let status = api.CreatePropertyCondition(UIA_AriaRolePropertyId, &"status".into())?;
+        let useful = api.CreateOrCondition(
+            &api.CreateNotCondition(&text)?,
+            &api.CreateOrCondition(&scrollable, &api.CreateOrCondition(&alert, &status)?)?,
+        )?;
+        let filter = api.CreateAndCondition(&filter, &useful)?;
         #[cfg(test)]
         let setup = begin.elapsed();
         let all = root.FindAllBuildCache(TreeScope_Subtree, &filter, &cache)?;
@@ -290,6 +340,8 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         let mut targets: Vec<Target> = Vec::new();
         let mut rows = Vec::new();
         let mut occupied = std::collections::HashSet::new();
+        let mut surfaces = Vec::new();
+        let mut candidates = Vec::new();
         for i in 0..all.Length()?.min(10000) {
             let Ok(element) = all.GetElement(i) else {
                 continue;
@@ -304,8 +356,26 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
             if let Some(p) = scroll::pane(&element, bounds, rect, kind) {
                 panes.push(p);
             }
-            if targets.len() >= LIMIT || !clickable(kind) {
+            if !clickable(kind) {
+                if rect.right > rect.left
+                    && rect.bottom > rect.top
+                    && (kind == UIA_MenuControlTypeId
+                        || element.CachedAriaRole().is_ok_and(|role| {
+                            matches!(
+                                role.to_string().as_str(),
+                                "alert" | "alertdialog" | "dialog" | "menu" | "status"
+                            )
+                        }))
+                {
+                    surfaces.push(Surface { rect, element });
+                }
                 continue;
+            }
+            candidates.push((element, kind, rect));
+        }
+        for (element, kind, rect) in candidates {
+            if targets.len() >= LIMIT {
+                break;
             }
             let left = rect.left.max(s.x).max(bounds.left);
             let top = rect.top.max(s.y).max(bounds.top);
@@ -327,8 +397,10 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
                 element,
                 rect,
                 point,
-                edit: kind == UIA_EditControlTypeId,
             };
+            if !exposed(api, window, &target, &surfaces) {
+                continue;
+            }
             if [
                 UIA_ListItemControlTypeId,
                 UIA_DataItemControlTypeId,
@@ -339,8 +411,23 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
                 if rows.len() < LIMIT {
                     rows.push(target);
                 }
-            } else if occupied.insert(point) {
-                targets.push(target);
+            } else {
+                // Chromium can round the centers of a nested button and link
+                // one pixel apart. Keep the innermost action, never a sibling.
+                if let Some(outer) = targets
+                    .iter_mut()
+                    .rev()
+                    .find(|t| t.point.0.abs_diff(point.0) <= 1 && t.point.1.abs_diff(point.1) <= 1)
+                    && (outer.point == point || !occupied.contains(&point))
+                    && ancestor_without_intervening_action(api, &target.element, &outer.element)
+                        .unwrap_or(false)
+                {
+                    occupied.remove(&outer.point);
+                    occupied.insert(point);
+                    *outer = target;
+                } else if occupied.insert(point) {
+                    targets.push(target);
+                }
             }
         }
         let actions = targets.len();
@@ -359,7 +446,9 @@ fn scan(api: &IUIAutomation, view: View) -> Result<Snapshot> {
         columns.append(bounds, &mut panes);
         for p in panes {
             let (x, y) = p.area.anchor(bounds);
-            if (s.x..s.x + s.width).contains(&x)
+            if !surfaces.iter().any(|layer| contains(layer.rect, (x, y)))
+                && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) as usize == window
+                && (s.x..s.x + s.width).contains(&x)
                 && (s.y..s.y + s.height).contains(&y)
                 && !areas.iter().any(|hint: &HintPoint| {
                     hint.point == (x, y) || hint.area.is_some_and(|a| a.matches(p.area))
@@ -435,6 +524,50 @@ fn chat_buttons_win_over_row_wrappers_and_avoid_sticky_headers() {
         ),
         (198, 616)
     );
+}
+
+#[test]
+#[ignore = "open tests/notification.html in Chrome and set KEYRA_BENCH_HWND"]
+fn verify_notification() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let window: usize = std::env::var("KEYRA_BENCH_HWND").unwrap().parse().unwrap();
+        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+        let api: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let bounds = scroll::bounds(window).unwrap();
+        let screen = Region {
+            x: bounds.left,
+            y: bounds.top,
+            width: bounds.right - bounds.left,
+            height: bounds.bottom - bounds.top,
+        };
+        let snapshot = scan(
+            &api,
+            View {
+                window,
+                screen,
+                bounds,
+                pid: 0,
+                revision: 4,
+            },
+        )
+        .unwrap();
+        println!("fixture targets={}", snapshot.targets.len());
+        let names: Vec<_> = snapshot
+            .targets
+            .iter()
+            .map(|t| t.element.CurrentName().unwrap_or_default().to_string())
+            .collect();
+        for name in ["OK", "No thanks", "Close", "Outside"] {
+            assert!(names.iter().any(|n| n == name), "missing {name}");
+        }
+        for name in ["Behind OK", "Hidden", "Partial"] {
+            assert!(!names.iter().any(|n| n == name), "covered {name}");
+        }
+        drop((snapshot, api));
+        CoUninitialize();
+    }
 }
 
 #[test]
@@ -514,7 +647,6 @@ fn verify_fixture() {
                         element,
                         rect,
                         point,
-                        edit: false
                     }
                 )
                 .unwrap(),
@@ -526,49 +658,24 @@ fn verify_fixture() {
     }
 }
 
-#[test]
-#[ignore = "requires a long edit control in the Keyra test fixture"]
-fn verify_fixture_preview() {
+fn ancestor_without_intervening_action(
+    api: &IUIAutomation,
+    child: &IUIAutomationElement,
+    ancestor: &IUIAutomationElement,
+) -> Result<bool> {
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-        let api: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
-        let hwnd = std::env::var("KEYRA_TEST_EDIT")
-            .unwrap()
-            .parse::<usize>()
-            .unwrap();
-        let edit = api.ElementFromHandle(HWND(hwnd as _)).unwrap();
-        let pattern = edit
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .unwrap();
-        let range = pattern.DocumentRange().unwrap();
-        let mut timings = [[0u128; 9]; 2];
-        for i in 0..9 {
-            let now = std::time::Instant::now();
-            std::hint::black_box(crate::text::sample(&range).unwrap());
-            timings[0][i] = now.elapsed().as_micros();
-            let now = std::time::Instant::now();
-            std::hint::black_box(range.GetText(1_000_001).unwrap().to_string());
-            timings[1][i] = now.elapsed().as_micros();
+        let walker = api.RawViewWalker()?;
+        let mut current = child.clone();
+        for _ in 0..16 {
+            current = walker.GetParentElement(&current)?;
+            if api.CompareElements(&current, ancestor)?.as_bool() {
+                return Ok(true);
+            }
+            if clickable(current.CurrentControlType()?) {
+                break;
+            }
         }
-        for times in &mut timings {
-            times.sort_unstable();
-        }
-        println!("median us sample={} full={}", timings[0][4], timings[1][4]);
-        let start = std::time::Instant::now();
-        let sample = crate::text::sample(&range).unwrap();
-        let preview_elapsed = start.elapsed();
-        let start = std::time::Instant::now();
-        let full = range.GetText(1_000_001).unwrap();
-        println!(
-            "preview={preview_elapsed:?} full={:?} units={}",
-            start.elapsed(),
-            full.len()
-        );
-        assert!(full.len() > 100_000);
-        assert!(sample.len() == 128 && sample.starts_with("START") && !sample.contains("END"));
-        drop((edit, pattern, range, api));
-        CoUninitialize();
+        Ok(false)
     }
 }
 
@@ -577,40 +684,120 @@ fn verify_fixture_preview() {
 fn hit_matches(api: &IUIAutomation, t: &Target) -> Result<bool> {
     unsafe {
         let (x, y) = t.point;
-        let mut hit = api.ElementFromPoint(windows::Win32::Foundation::POINT { x, y })?;
-        let walker = api.RawViewWalker()?;
-        for _ in 0..16 {
-            if api.CompareElements(&hit, &t.element)?.as_bool() {
-                return Ok(true);
+        let point = windows::Win32::Foundation::POINT { x, y };
+        let mut hit = api.ElementFromPoint(point)?;
+        // Chromium can return a page-sized group while the renderer is
+        // resolving a new point. Retry the lookup, never the click.
+        for _ in 0..2 {
+            let kind = hit.CurrentControlType()?;
+            if ![
+                UIA_GroupControlTypeId,
+                UIA_DocumentControlTypeId,
+                UIA_PaneControlTypeId,
+            ]
+            .contains(&kind)
+            {
+                break;
             }
-            if clickable(hit.CurrentControlType()?) {
-                return Ok(false);
+            let r = hit.CurrentBoundingRectangle()?;
+            if r.right.abs_diff(r.left) <= t.rect.right.abs_diff(t.rect.left)
+                && r.bottom.abs_diff(r.top) <= t.rect.bottom.abs_diff(t.rect.top)
+            {
+                break;
             }
-            hit = walker.GetParentElement(&hit)?;
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            hit = api.ElementFromPoint(point)?;
         }
-        Ok(false)
+        if api.CompareElements(&hit, &t.element)?.as_bool() {
+            return Ok(true);
+        }
+        if clickable(hit.CurrentControlType()?) {
+            return Ok(false);
+        }
+        if ancestor_without_intervening_action(api, &hit, &t.element).unwrap_or(false) {
+            return Ok(true);
+        }
+        // Some providers only report the enclosing pane. Require a real
+        // ancestor of this target, not just another pane at the same point.
+        ancestor_without_intervening_action(api, &t.element, &hit)
     }
 }
 
+// Fractional DPI and hover borders can shift an edge by a physical pixel.
+fn still_on_target(original: RECT, current: RECT, (x, y): (i32, i32)) -> bool {
+    (current.left..current.right).contains(&x)
+        && (current.top..current.bottom).contains(&y)
+        && original.left.abs_diff(current.left) <= 2
+        && original.top.abs_diff(current.top) <= 2
+        && original.right.abs_diff(current.right) <= 2
+        && original.bottom.abs_diff(current.bottom) <= 2
+}
+
 fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<bool> {
-    let hwnd = HWND(view.window as _);
+    let hwnd = view.window as _;
+    let (x, y) = t.point;
     unsafe {
-        if scroll::bounds(view.window) != Some(view.bounds) {
+        let window_matches = || {
+            GetForegroundWindow() == hwnd
+                && scroll::bounds(view.window) == Some(view.bounds)
+                && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == hwnd
+        };
+        let available = || -> Result<bool> {
+            Ok(
+                still_on_target(t.rect, t.element.CurrentBoundingRectangle()?, t.point)
+                    && t.element.CurrentIsEnabled()?.as_bool()
+                    && !t.element.CurrentIsOffscreen()?.as_bool(),
+            )
+        };
+        if !available()? || !window_matches() || SetCursorPos(x, y) == 0 {
             return Ok(false);
         }
-        let (x, y) = t.point;
-        if t.element.CurrentBoundingRectangle()? != t.rect
-            || !t.element.CurrentIsEnabled()?.as_bool()
-            || t.element.CurrentIsOffscreen()?.as_bool()
-            || !hit_matches(api, t)?
-            || GetForegroundWindow() != hwnd.0
-            || GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != hwnd.0
-        {
+        // Let hover settle before asking the provider which control is on top.
+        std::thread::sleep(std::time::Duration::from_millis(32));
+        if !window_matches() {
             return Ok(false);
         }
-        if !t.edit || t.element.SetFocus().is_err() {
-            return Ok(click(x, y));
+        // A dedicated child HWND is a direct hit even if the accessibility
+        // provider cannot resolve the point. Shared host windows are not.
+        let under = WindowFromPoint(POINT { x, y });
+        let native = under != hwnd
+            && !under.is_null()
+            && scroll::bounds(under as usize) == Some(t.rect)
+            && t.element
+                .CurrentNativeWindowHandle()
+                .is_ok_and(|h| h.0 == under);
+        if !native && !hit_matches(api, t)? {
+            return Ok(false);
         }
+        Ok(available()?
+            && window_matches()
+            && WindowFromPoint(POINT { x, y }) == under
+            && click(x, y))
     }
-    Ok(true)
+}
+
+#[test]
+fn hover_rounding_must_keep_the_click_inside_the_same_control() {
+    let r = RECT {
+        left: -80,
+        top: 50,
+        right: -30,
+        bottom: 90,
+    };
+    let hover = RECT {
+        left: -79,
+        bottom: 92,
+        ..r
+    };
+    assert!(still_on_target(r, hover, (-55, 70)));
+    assert!(!still_on_target(r, hover, (-80, 70)));
+    assert!(!still_on_target(
+        r,
+        RECT {
+            left: -70,
+            right: -20,
+            ..r
+        },
+        (-55, 70)
+    ));
 }

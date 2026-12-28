@@ -312,7 +312,7 @@ impl Hints {
             self.overlay.display(vec![(
                 s.width / 2,
                 s.height - 84,
-                "Không có nhãn · Chọn Mouse trong menu".into(),
+                "Không có nhãn · Nhấn Caps + F để quét lại".into(),
                 BadgeKind::Message,
             )]);
         } else {
@@ -416,6 +416,89 @@ impl Drop for Hints {
         unsafe {
             KillTimer(self.owner, TIMER);
         }
+    }
+}
+
+#[test]
+#[ignore = "interactive: paints hints without clicking; keep the same window in front"]
+fn bench_hint_paint() {
+    use crate::{
+        controls::Controls,
+        keyboard::{ARM, DISMISS},
+    };
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::HiDpi::*;
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let target = std::env::var("KEYRA_BENCH_HWND")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let owner = CreateWindowExW(
+            0,
+            windows_sys::core::w!("STATIC"),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!owner.is_null());
+        let mut c = Controls::new(owner);
+        let mut msg = MSG::default();
+        for hold in [0, 100] {
+            let mut times = vec![];
+            let mut counts = std::collections::BTreeSet::new();
+            for i in 0..22 {
+                assert_eq!(GetForegroundWindow() as usize, target);
+                invalidate(); // Never time an immediate cache hit.
+                let t = Instant::now();
+                c.event(ARM, true);
+                while t.elapsed().as_millis() < hold {
+                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.message == WM_TIMER {
+                            c.tick(msg.wParam);
+                        }
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let start = Instant::now();
+                c.event(DISMISS, true);
+                c.hints_requested();
+                let mut view = Hints::open(owner, &c.router, &mut c.scanner).unwrap();
+                while view.badges.is_empty() {
+                    assert!(GetMessageW(&mut msg, null_mut(), 0, 0) > 0);
+                    if msg.message == READY || msg.message == WM_TIMER && msg.wParam == TIMER {
+                        assert!(view.poll(&mut c.scanner, &mut c.router));
+                        assert!(!view.empty);
+                    } else {
+                        DispatchMessageW(&msg);
+                    }
+                }
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                if i >= 2 {
+                    times.push(ms);
+                    counts.insert((
+                        view.badges.len(),
+                        view.badges.iter().filter(|b| b.3.is_some()).count(),
+                    ));
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "hold={hold} n=20 paint ms median={:.2} p95={:.2} (total,panes)={counts:?}",
+                (times[9] + times[10]) / 2.,
+                times[18]
+            );
+        }
+        drop(c);
+        DestroyWindow(owner);
     }
 }
 

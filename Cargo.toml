@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/keyra-app", "crates/keyra-core", "crates/keyra-windows"]
+members = ["crates/keyra-app", "crates/keyra-core", "crates/keyra-windows", "crates/keyra-linux"]
+default-members = ["crates/keyra-app", "crates/keyra-core", "crates/keyra-windows"]
 
 [workspace.package]
 version = "0.1.0"

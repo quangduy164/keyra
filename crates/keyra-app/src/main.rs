@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use keyra_core::Menu;
-use keyra_windows::Shortcut;
+use keyra_core::{Menu, Shortcut};
 use serde::Deserialize;
 
 const DEFAULTS: &str = include_str!("../../../config/default.toml");
@@ -13,12 +12,13 @@ struct Config {
     shortcut: String,
     #[serde(default)]
     hyper: bool,
-    #[serde(default)]
-    extended_shortcuts: bool,
+    // Accept older configs without restoring retired bindings.
+    #[serde(default, rename = "extended_shortcuts")]
+    _legacy_extended: bool,
     commands: Vec<String>,
 }
 
-fn parse(text: &str) -> Result<(Shortcut, Menu, bool, bool), String> {
+fn parse(text: &str) -> Result<(Shortcut, Menu, bool), String> {
     let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
     let shortcut = match config.shortcut.as_str() {
         "Win+Space" => Shortcut::WinSpace,
@@ -26,12 +26,7 @@ fn parse(text: &str) -> Result<(Shortcut, Menu, bool, bool), String> {
         "Ctrl+Alt+Space" => Shortcut::CtrlAltSpace,
         other => return Err(format!("Unsupported shortcut: {other}")),
     };
-    Ok((
-        shortcut,
-        Menu::from_names(&config.commands)?,
-        config.hyper,
-        config.extended_shortcuts,
-    ))
+    Ok((shortcut, Menu::from_names(&config.commands)?, config.hyper))
 }
 
 fn run() -> Result<(), String> {
@@ -42,14 +37,26 @@ fn run() -> Result<(), String> {
         }
         None => DEFAULTS.into(),
     };
-    let (shortcut, menu, hyper, extended) = parse(&text)?;
-    keyra_windows::run(shortcut, &menu, hyper, extended, custom.is_none())
+    let config = parse(&text)?;
+    #[cfg(windows)]
+    {
+        let (shortcut, menu, hyper) = config;
+        keyra_windows::run(shortcut, &menu, hyper, custom.is_none())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = config;
+        Err(format!(
+            "Desktop integration is not yet available on {}",
+            std::env::consts::OS
+        ))
+    }
 }
 
 fn main() -> std::process::ExitCode {
     if let Err(error) = run() {
         eprintln!("Keyra: {error}");
-        #[cfg(not(debug_assertions))]
+        #[cfg(all(windows, not(debug_assertions)))]
         keyra_windows::report_error(&error);
         return std::process::ExitCode::FAILURE;
     }
@@ -62,10 +69,10 @@ mod tests {
 
     #[test]
     fn shipped_config_is_usable() {
-        let (shortcut, menu, hyper, extended) = parse(DEFAULTS).unwrap();
+        let (shortcut, menu, hyper) = parse(DEFAULTS).unwrap();
         assert!(matches!(shortcut, Shortcut::WinSpace));
-        assert!(!extended);
         assert!(!hyper);
+        assert!(parse(&format!("{DEFAULTS}\nextended_shortcuts = true")).is_ok());
         assert_eq!(menu.items(), &[keyra_core::Command::Quit]);
     }
 

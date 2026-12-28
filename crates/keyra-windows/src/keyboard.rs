@@ -1,4 +1,4 @@
-use keyra_core::hyper::{Action, Direction::*, Hyper, Key};
+use keyra_core::hyper::{Action, Hyper, Key};
 use std::{
     cell::{Cell, RefCell},
     io,
@@ -12,8 +12,8 @@ use windows_sys::Win32::{
 
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
+    static DRAGGING: Cell<bool> = const { Cell::new(false) };
     static OFF_CAPS: Cell<bool> = const { Cell::new(false) };
-    static EXTENDED: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<Hyper> = RefCell::default();
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
     static SPACE_HELD: Cell<bool> = const { Cell::new(false) };
@@ -34,21 +34,17 @@ pub fn set_enabled(value: bool) {
     // HELD must survive the switch: repeats and releases still belong to us.
 }
 
-pub fn configure(extended: bool) {
-    EXTENDED.set(extended);
-}
-pub fn extended() -> bool {
-    EXTENDED.get()
-}
-
 pub const TOGGLE_HYPER: u32 = WM_APP + 4;
 pub const MODE_EVENT: u32 = WM_APP + 5;
 pub const START_HINTS: u16 = 257;
-pub const START_TEXT: u16 = 258;
-pub const START_MOUSE: u16 = 259;
 pub const CONTROL_EVENT: u32 = WM_APP + 6;
 pub const ARM: u16 = 300;
 pub const DISMISS: u16 = 301;
+pub const FINISH_DRAG: u16 = 302;
+
+pub fn dragging(value: bool) {
+    DRAGGING.set(value);
+}
 
 fn control(key: u16, down: bool) {
     // SAFETY: queue only the mapped command, never arbitrary text.
@@ -60,13 +56,7 @@ fn control(key: u16, down: bool) {
 pub fn mode(current: Option<u16>) {
     let previous = MODE.replace(current);
     // Choosing a hint should not end the physical Caps hold.
-    if !matches!(
-        (previous, current),
-        (
-            None | Some(START_HINTS | START_TEXT),
-            Some(START_HINTS | START_TEXT)
-        ) | (Some(START_HINTS | START_TEXT), None)
-    ) {
+    if previous.is_none() && current.is_none() {
         STATE.with(|s| *s.borrow_mut() = Hyper::default());
     }
 }
@@ -170,7 +160,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 was
             });
             if captured {
-                if !down && matches!(vk, VK_W | VK_A | VK_S | VK_D | VK_SPACE | VK_UP | VK_DOWN) {
+                if !down && matches!(vk, VK_UP | VK_DOWN) {
                     control(vk, false);
                 }
                 return 1;
@@ -208,11 +198,11 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 }
                 return unsafe { CallNextHookEx(null_mut(), code, w, l) };
             }
-            if let Some(current) = MODE.get() {
+            if MODE.get().is_some() {
                 match vk {
-                    VK_CAPITAL if matches!(current, START_HINTS | START_TEXT) => {
+                    VK_CAPITAL => {
                         if !down {
-                            STATE.with(|s| s.borrow_mut().event(Key::Caps, false, event.time));
+                            STATE.with(|s| s.borrow_mut().event(Key::Caps, false));
                         }
                         return 1;
                     }
@@ -222,27 +212,12 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                             // Release input immediately so Alt+Tab and the emergency
                             // Ctrl+Alt+Backspace shortcut pass through unchanged.
                             mode(None);
-                            if current == START_MOUSE {
-                                control(VK_ESCAPE, true);
-                            } else {
-                                post(VK_ESCAPE);
-                            }
+                            post(VK_ESCAPE);
                         }
                     }
                     _ if down && vk < 256 => {
                         HELD.with(|s| s.borrow_mut()[vk as usize] = true);
-                        if current == START_MOUSE {
-                            if matches!(
-                                vk,
-                                VK_W | VK_A | VK_S | VK_D | VK_Q | VK_E | VK_SPACE | VK_ESCAPE
-                            ) {
-                                control(vk, true);
-                            }
-                        } else if current == START_TEXT
-                            || current == START_HINTS
-                                && ((VK_A..=VK_Z).contains(&vk)
-                                    || matches!(vk, VK_BACK | VK_ESCAPE))
-                        {
+                        if (VK_A..=VK_Z).contains(&vk) || matches!(vk, VK_BACK | VK_ESCAPE) {
                             post(vk);
                         }
                         return 1;
@@ -251,13 +226,20 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 }
                 return unsafe { CallNextHookEx(null_mut(), code, w, l) };
             }
-            let key = binding(vk, extended());
+            let key = binding(vk);
             let action = STATE.with(|s| {
                 let mut hyper = s.borrow_mut();
                 let waiting = hyper.waiting_for_chord();
-                let result = hyper.event(key, down, event.time);
+                let result = hyper.event(key, down);
                 if waiting != hyper.waiting_for_chord() {
-                    control(if waiting { DISMISS } else { ARM }, true);
+                    let event = if !waiting {
+                        ARM
+                    } else if vk == VK_CAPITAL && !down {
+                        FINISH_DRAG
+                    } else {
+                        DISMISS
+                    };
+                    control(event, true);
                 }
                 if !down && vk == VK_CAPITAL {
                     control(VK_CAPITAL, false);
@@ -270,37 +252,19 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                     control(vk, true);
                     return 1;
                 }
-                Action::OpenHints | Action::OpenMouse | Action::OpenText => {
-                    HELD.with(|s| {
-                        let mut keys = s.borrow_mut();
-                        keys[vk as usize] = true;
-                        if action == Action::OpenMouse {
-                            keys[VK_CAPITAL as usize] = true;
-                        }
-                    });
-                    let start = match vk {
-                        VK_F => START_HINTS,
-                        VK_V => START_TEXT,
-                        _ => START_MOUSE,
-                    };
-                    mode(Some(start));
-                    post(start);
+                Action::OpenHints => {
+                    HELD.with(|s| s.borrow_mut()[vk as usize] = true);
+                    mode(Some(START_HINTS));
+                    post(START_HINTS);
+                    return 1;
+                }
+                Action::Pass if down && vk == VK_ESCAPE && DRAGGING.get() => {
+                    HELD.with_borrow_mut(|keys| keys[VK_ESCAPE as usize] = true);
                     return 1;
                 }
                 Action::Pass if down => crate::hints::invalidate(),
                 Action::Pass => (),
                 Action::Consume => return 1,
-                Action::Escape if extended() => return tap(VK_ESCAPE),
-                Action::Escape => return 1,
-                Action::Arrow(d) => {
-                    crate::hints::invalidate();
-                    return tap(match d {
-                        Left => VK_LEFT,
-                        Down => VK_DOWN,
-                        Up => VK_UP,
-                        Right => VK_RIGHT,
-                    });
-                }
             }
         }
     }
@@ -308,18 +272,11 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
     unsafe { CallNextHookEx(null_mut(), code, w, l) }
 }
 
-fn binding(vk: u16, extra: bool) -> Key {
+fn binding(vk: u16) -> Key {
     match vk {
         VK_F => Key::HintKey,
-        VK_V => Key::TextKey,
-        VK_M if extra => Key::MouseKey,
         VK_UP | VK_DOWN => Key::Shortcut,
-        VK_R | VK_T | VK_Z | VK_X if extra => Key::Shortcut,
         VK_CAPITAL => Key::Caps,
-        VK_W => Key::Navigation(Up),
-        VK_A => Key::Navigation(Left),
-        VK_S => Key::Navigation(Down),
-        VK_D => Key::Navigation(Right),
         _ => Key::Other,
     }
 }
@@ -363,6 +320,56 @@ fn caps_h_toggles_once_across_both_release_orders() {
 }
 
 #[test]
+fn only_uninterrupted_caps_release_can_finish_drag() {
+    set_enabled(true);
+    let stroke = |vk: u16, down| {
+        let data = KBDLLHOOKSTRUCT {
+            vkCode: vk.into(),
+            flags: if down { 0 } else { LLKHF_UP },
+            ..Default::default()
+        };
+        unsafe { handle(HC_ACTION as i32, 0, std::ptr::from_ref(&data) as isize) }
+    };
+    let events = || {
+        let mut msg = MSG::default();
+        let mut keys = Vec::new();
+        while unsafe {
+            PeekMessageW(
+                &mut msg,
+                null_mut(),
+                CONTROL_EVENT,
+                CONTROL_EVENT,
+                PM_REMOVE,
+            )
+        } != 0
+        {
+            keys.push(msg.wParam as u16);
+        }
+        keys
+    };
+    events();
+    stroke(VK_CAPITAL, true);
+    stroke(VK_CAPITAL, true);
+    stroke(VK_CAPITAL, false);
+    assert_eq!(events(), [ARM, FINISH_DRAG, VK_CAPITAL]);
+    for key in [VK_UP, VK_DOWN, VK_ESCAPE] {
+        stroke(VK_CAPITAL, true);
+        dragging(true);
+        assert_eq!(stroke(key, true), 1);
+        dragging(false);
+        stroke(key, false);
+        stroke(VK_CAPITAL, false);
+        let keys = events();
+        assert_eq!(keys[..2], [ARM, DISMISS]);
+        assert!(!keys.contains(&FINISH_DRAG));
+        if key != VK_ESCAPE {
+            assert_eq!(keys[2..], [key, key, VK_CAPITAL]);
+        }
+    }
+    set_enabled(false);
+}
+
+#[test]
 fn hold_caps_through_help_and_hint_selection() {
     set_enabled(true);
     // Exercise the hook directly without injecting any system input.
@@ -388,7 +395,7 @@ fn hold_caps_through_help_and_hint_selection() {
         event(VK_A, true, 1100);
         mode(None);
         event(VK_A, false, 1150);
-        let next = STATE.with(|s| s.borrow_mut().event(binding(VK_DOWN, false), true, 1200));
+        let next = STATE.with(|s| s.borrow_mut().event(binding(VK_DOWN), true));
         assert_eq!(
             next,
             if release_in_hints {
@@ -402,35 +409,23 @@ fn hold_caps_through_help_and_hint_selection() {
 }
 
 #[test]
-fn text_mode_requires_caps_and_leaves_paste_alone() {
-    let mut h = Hyper::default();
-    let v = binding(VK_V, false);
-    assert_eq!(h.event(v, true, 0), Action::Pass);
-    h.event(v, false, 1);
-    h.event(Key::Caps, true, 2);
-    assert_eq!(h.event(v, true, 750), Action::OpenText);
-    assert_eq!(h.event(Key::Caps, false, 800), Action::Consume);
-}
-
-#[test]
 fn compact_layout_passes_unbound_letters_and_keeps_hint_selection() {
     let mut h = Hyper::default();
     for vk in [VK_UP, VK_DOWN] {
-        assert_eq!(h.event(binding(vk, false), true, 0), Action::Pass);
-        assert_eq!(h.event(binding(vk, false), false, 0), Action::Pass);
+        assert_eq!(h.event(binding(vk), true), Action::Pass);
+        assert_eq!(h.event(binding(vk), false), Action::Pass);
     }
-    h.event(Key::Caps, true, 0);
+    h.event(Key::Caps, true);
     for vk in [VK_UP, VK_DOWN] {
-        assert_eq!(h.event(binding(vk, false), true, 1), Action::Shortcut);
+        assert_eq!(h.event(binding(vk), true), Action::Shortcut);
     }
     for vk in VK_A..=VK_Z {
-        if !b"WASDFV".contains(&(vk as u8)) {
-            assert_eq!(h.event(binding(vk, false), true, 10), Action::Pass);
-            assert_eq!(h.event(binding(vk, false), false, 11), Action::Pass);
+        if vk != VK_F {
+            assert_eq!(h.event(binding(vk), true), Action::Pass);
+            assert_eq!(h.event(binding(vk), false), Action::Pass);
         }
     }
-    assert_eq!(h.event(binding(VK_F, false), true, 20), Action::OpenHints);
-    assert_eq!(binding(VK_G, true), Key::Other);
+    assert_eq!(h.event(binding(VK_F), true), Action::OpenHints);
 }
 
 fn restore_caps() {

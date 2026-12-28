@@ -33,15 +33,15 @@ Sửa [bản gốc SVG](crates/keyra-app/assets/keyra.svg), chạy `python scrip
 
 ![Menu Keyra khi bật Hyper](docs/keyra-tray.png)
 
-Menu mở cạnh biểu tượng K, dùng Inter 14 cho nhãn và Inter 12 cho trạng thái và phím tắt. Mỗi dòng cao 38 ở 96 DPI. Dòng chọn có nền xanh nhạt, riêng lệnh thoát có chữ đỏ và đường phân cách. Trạng thái Hyper có cả chữ và chấm màu. Khi Hyper tắt, Hint Mode và Mouse Mode chuyển sang màu xám và không nhận phím chọn.
+Menu mở cạnh biểu tượng K, dùng Inter 14 cho nhãn và Inter 12 cho trạng thái và phím tắt. Mỗi dòng cao 38 ở 96 DPI. Dòng chọn có nền xanh nhạt, riêng lệnh thoát có chữ đỏ và đường phân cách. Trạng thái Hyper có cả chữ và chấm màu. Khi Hyper tắt, Hint Mode chuyển sang màu xám và không nhận phím chọn.
 
-Trong menu, dùng H để bật/tắt Hyper, F để chọn theo nhãn, M để điều khiển chuột và Q để thoát. Các tổ hợp Caps hiển thị bên phải cũng có thể dùng từ ứng dụng khác.
+Trong menu, dùng H để bật/tắt Hyper, F để chọn theo nhãn và Q để thoát. Các tổ hợp Caps hiển thị bên phải cũng có thể dùng từ ứng dụng khác.
 
 ## Hướng dẫn giữ Caps
 
 ![Bảng hướng dẫn Caps mặc định](docs/keyra-panel.png)
 
-Sau 600 ms giữ riêng Caps, hiện bảng 512 × 138 ở 96 DPI gần cạnh dưới vùng làm việc, không chiếm focus. Góc phải ghi Caps + H để bật/tắt Hyper. Hai cột gồm WASD và ↑ ↓ ở trên, F và V ở dưới. Thả Caps hoặc bắt đầu thao tác để ẩn. Chế độ mở rộng giữ bảng riêng cho các lệnh bổ sung.
+Sau 600 ms giữ riêng Caps, hiện bảng 448 × 122 ở 96 DPI gần cạnh dưới vùng làm việc, không chiếm focus. Góc phải ghi Caps + H để bật/tắt Hyper. Hai cột hiển thị F để chọn theo nhãn và ↑ ↓ để cuộn. Dòng cuối hướng dẫn vuốt trên chữ và thả Caps để sao chép. Thả Caps hoặc bắt đầu thao tác để ẩn.
 
 ## Nhãn và thông báo
 
@@ -52,7 +52,7 @@ Sau 600 ms giữ riêng Caps, hiện bảng 512 × 138 ở 96 DPI gần cạnh d
 | Đã ghim | Xanh bạc hà, chữ tối, ✓ | Bỏ ghim |
 | Đang quét hoặc không có nhãn | Nền trắng, viền mảnh, gần cạnh dưới | Esc hủy |
 
-Nhãn cao 22 pixel vật lý, rộng 30 hoặc 46 để khớp thuật toán tránh chồng nhãn. Khi gõ, chỉ hiển thị phần mã còn lại của các nhãn khớp. Caps + V dùng cùng kiểu nhãn, hiển thị phần đầu đoạn ở cuối màn hình và chỉ sao chép khi nhấn Enter.
+Nhãn cao 22 pixel vật lý, rộng 30 hoặc 46 để khớp thuật toán tránh chồng nhãn. Khi gõ, chỉ hiển thị phần mã còn lại của các nhãn khớp.
 
 ## Màu và chữ
 

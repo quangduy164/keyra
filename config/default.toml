@@ -1,4 +1,3 @@
 shortcut = "Win+Space"
 hyper = false
-extended_shortcuts = false
 commands = []
