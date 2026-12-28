@@ -39,7 +39,7 @@ fn bench_hint_paint() {
                 assert_eq!(GetForegroundWindow() as usize, target);
                 invalidate(); // Never time an immediate cache hit.
                 let t = Instant::now();
-                c.event(ARM, true);
+                c.event(ARM, 1);
                 while t.elapsed().as_millis() < hold {
                     while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                         if msg.message == WM_TIMER {
@@ -50,7 +50,7 @@ fn bench_hint_paint() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 let start = Instant::now();
-                c.event(DISMISS, true);
+                c.event(DISMISS, 0);
                 c.hints_requested();
                 let mut view = Hints::open(owner, &c.router, &mut c.scanner).unwrap();
                 while view.badges.is_empty() {
@@ -115,4 +115,94 @@ fn full_queue_keeps_worker_but_disconnect_allows_restart() {
     drop(rx);
     assert_eq!(scanner.enqueue(job()), Err(QueueError::Unavailable));
     assert!(scanner.tx.is_none());
+}
+
+#[test]
+fn layout_burst_waits_for_the_last_change() {
+    let now = Instant::now();
+    let mut layout = Layout::default();
+    assert!(layout.changed(1, now));
+    assert!(layout.stale());
+    assert!(layout.changed(2, now + Duration::from_millis(60)));
+    assert!(!layout.changed(2, now + Duration::from_millis(90)));
+    assert!(layout.retry_at.unwrap() > now + Duration::from_millis(100));
+}
+
+#[test]
+#[ignore = "interactive: moves a button in a temporary window; never clicks"]
+fn verify_hint_refresh() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::{Win32::UI::HiDpi::*, core::w};
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let owner = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("Hint fixture"),
+            WS_POPUP,
+            150,
+            180,
+            410,
+            205,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!owner.is_null());
+        let button = CreateWindowExW(
+            0,
+            w!("BUTTON"),
+            w!("Test"),
+            WS_CHILD | WS_VISIBLE,
+            30,
+            40,
+            120,
+            40,
+            owner,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!button.is_null());
+        ShowWindow(owner, SW_SHOW);
+        SetForegroundWindow(owner);
+        assert_eq!(
+            GetForegroundWindow(),
+            owner,
+            "focus unavailable; rerun on an idle desktop"
+        );
+        let mut scanner = Scanner::default();
+        let mut router = Router::default();
+        let mut hints = Hints::open(owner, &router, &mut scanner).unwrap();
+        assert_eq!(hints.target, owner);
+        let wait = |v: &mut Hints, s: &mut Scanner, r: &mut Router| {
+            let start = Instant::now();
+            while v.badges.is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                assert_eq!(GetForegroundWindow(), owner, "fixture lost focus");
+                assert!(v.poll(s, r));
+                assert!(!v.empty);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        wait(&mut hints, &mut scanner, &mut router);
+        assert_eq!(hints.badges.len(), 1);
+        let (x, _, label, _) = hints.badges[0].clone();
+        assert_ne!(MoveWindow(button, 200, 40, 120, 40, 1), 0);
+        // The watcher skips this process, so supply the geometry event explicitly.
+        invalidate();
+        assert!(hints.handle(label.as_bytes()[0] as u16, &mut router));
+        assert!(hints.poll(&mut scanner, &mut router));
+        assert!(hints.badges.is_empty() && hints.prefix.is_empty());
+        wait(&mut hints, &mut scanner, &mut router);
+        assert_eq!(hints.badges[0].0 - x, 170);
+        drop(hints);
+        drop(scanner);
+        DestroyWindow(owner);
+    }
 }

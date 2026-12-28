@@ -11,16 +11,19 @@ fn verify_live_status() {
     let path =
         std::env::temp_dir().join(format!("keyra-status-{}-{}.txt", std::process::id(), now()));
     let item = file(&path).unwrap();
-    let search = Search::new(0);
-    search.inspect(vec![item]);
-    let state = || search.states.recv_timeout(Duration::from_secs(8)).unwrap()[0].1;
-    assert_eq!(state(), Status::Missing);
+    let mut search = Search::new(0);
+    search.inspect(vec![item.clone()]);
+    let state = |s: &Search| s.states.recv_timeout(Duration::from_secs(8)).unwrap()[0].1;
+    assert_eq!(state(&search), Status::Missing);
     fs::File::create_new(&path).unwrap();
-    let updated = state();
+    let updated = state(&search);
     fs::remove_file(&path).unwrap();
     assert_eq!(updated, Status::Available);
-    assert_eq!(state(), Status::Missing);
+    assert_eq!(state(&search), Status::Missing);
     search.inspect(Vec::new());
+    search.idle();
+    search.inspect(vec![item]);
+    assert_eq!(state(&search), Status::Missing);
 }
 #[test]
 fn moved_file_is_flagged_without_removing_the_entry() {

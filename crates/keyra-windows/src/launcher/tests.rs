@@ -141,20 +141,52 @@ fn bench_launcher_ui() {
         m.apps = apps;
         m.loaded = true;
     });
-    let mut samples = [[0.; 31]; 3];
+    let mut samples = [[0.; 31]; 4];
     for i in 0..34 {
         let start = Instant::now();
+        // Include message queue delay but don't synthesize global Win+Space.
+        // This test owns both HWNDs; no input goes to the active user's app.
+        unsafe {
+            assert_ne!(
+                PostMessageW(launcher.hwnd, WM_HOTKEY, crate::HOTKEY as usize, 0),
+                0
+            );
+            loop {
+                let mut msg = MSG::default();
+                assert!(GetMessageW(&mut msg, null_mut(), 0, 0) > 0);
+                if msg.message == WM_HOTKEY && msg.hwnd == launcher.hwnd {
+                    break;
+                }
+                if !launcher.process(&msg) {
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        let toggle = Instant::now();
         launcher.toggle();
         assert!(launcher.visible());
         unsafe {
+            assert_eq!(GetFocus(), launcher.edit);
+            assert_eq!(GetForegroundWindow(), launcher.hwnd);
+        }
+        let ready = start.elapsed();
+        unsafe {
             UpdateWindow(launcher.hwnd);
         }
-        let open = start.elapsed();
+        let open = toggle.elapsed();
+        if i == 0 {
+            println!(
+                "first focus ms={:.3} toggle through paint ms={:.3}",
+                ready.as_secs_f64() * 1000.,
+                open.as_secs_f64() * 1000.
+            );
+        }
         let start = Instant::now();
         unsafe {
-            SetWindowTextW(launcher.edit, w!("c"));
+            SendMessageW(launcher.edit, WM_CHAR, b'c' as usize, 1);
         }
         launcher.sync_edit();
+        MODEL.with_borrow(|m| assert_eq!(m.query, "c"));
         unsafe {
             UpdateWindow(launcher.hwnd);
         }
@@ -163,12 +195,15 @@ fn bench_launcher_ui() {
         launcher.hide();
         let hide = start.elapsed();
         if i >= 3 {
-            for (sample, time) in samples.iter_mut().zip([open, query, hide]) {
+            for (sample, time) in samples.iter_mut().zip([open, query, hide, ready]) {
                 sample[i - 3] = time.as_secs_f64() * 1000.;
             }
         }
     }
-    for (name, mut times) in ["open", "query", "hide"].into_iter().zip(samples) {
+    for (name, mut times) in ["open", "query", "hide", "hotkey message to focus"]
+        .into_iter()
+        .zip(samples)
+    {
         times.sort_by(f64::total_cmp);
         println!("{name} ms median={:.3} p95={:.3}", times[15], times[29]);
     }

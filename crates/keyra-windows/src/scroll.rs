@@ -250,6 +250,11 @@ impl Router {
             self.queue(window, 0, true);
         }
     }
+    pub fn idle(&mut self) {
+        self.stop();
+        self.tx = None;
+        self.pins.retain(|&(w, p), _| identity(w) == (w, p));
+    }
     pub fn stop(&mut self) {
         self.stopped.store(true, Ordering::Release);
         self.gesture = 0;

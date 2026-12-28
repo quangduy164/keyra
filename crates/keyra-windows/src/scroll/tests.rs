@@ -44,7 +44,9 @@ fn bench_scroll_lookup() {
         let api: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
         let root = bounds(window).unwrap();
-        for _ in 0..10 {
+        let mut times = Vec::new();
+        let mut previous = None;
+        for i in 0..33 {
             let t = Instant::now();
             assert_eq!(
                 GetForegroundWindow(),
@@ -52,8 +54,20 @@ fn bench_scroll_lookup() {
                 "benchmark window must be in front"
             );
             let target = discover(&api, window, root, None).expect("no scroll target");
-            println!("{:?} {:?}", t.elapsed(), target.area);
+            let elapsed = t.elapsed();
+            if let Some(old) = previous {
+                assert_eq!(target.area, old, "scroll target changed");
+            }
+            previous = Some(target.area);
+            if i >= 2 {
+                times.push(elapsed.as_secs_f64() * 1000.);
+            }
         }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "scroll target lookup n=31 median={:.3} p95={:.3} ms",
+            times[15], times[29]
+        );
         drop(api);
         CoUninitialize();
     }

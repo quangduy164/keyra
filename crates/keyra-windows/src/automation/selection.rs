@@ -7,6 +7,7 @@ pub(super) fn select_text(
     window: usize,
     origin: POINT,
     positions: Receiver<POINT>,
+    gesture: crate::keyboard::Gesture,
 ) -> Result<()> {
     use TextPatternRangeEndpoint_End as END;
     use TextPatternRangeEndpoint_Start as START;
@@ -15,7 +16,7 @@ pub(super) fn select_text(
         GetForegroundWindow() == window as _
             && GetAncestor(WindowFromPoint(p), GA_ROOT) == window as _
     };
-    if !inside(origin) {
+    if !gesture.current() || !inside(origin) {
         return Ok(());
     }
     unsafe {
@@ -37,7 +38,7 @@ pub(super) fn select_text(
                     for newer in positions.try_iter() {
                         p = newer;
                     }
-                    if !inside(p) {
+                    if !gesture.current() || !inside(p) {
                         break;
                     }
                     let end = text.RangeFromPoint(point(p))?;
@@ -55,7 +56,7 @@ pub(super) fn select_text(
                     } else {
                         range.MoveEndpointByRange(END, &end, START)?;
                     }
-                    if !inside(origin) {
+                    if !gesture.current() || !inside(origin) {
                         break;
                     }
                     range.Select()?;

@@ -142,11 +142,17 @@ impl Scanner {
         };
         self.enqueue(automation::Job::Scan { view, owner, reply })
     }
-    pub fn select_text(&mut self, window: HWND, origin: POINT) -> Sender<POINT> {
+    pub fn select_text(
+        &mut self,
+        window: HWND,
+        origin: POINT,
+        gesture: crate::keyboard::Gesture,
+    ) -> Sender<POINT> {
         let (sender, positions) = mpsc::channel();
         let _ = self.enqueue(automation::Job::SelectText {
             window: window as usize,
             origin,
+            gesture,
             positions,
         });
         sender
@@ -250,7 +256,29 @@ fn badge_offsets(rect: Option<windows::Win32::Foundation::RECT>) -> [(i32, i32);
     [(0, 0), (0, 23), (0, -23), (47, 0), (-47, 0)]
 }
 
+// Wait for layout events to settle before scanning again. Keep one
+// deadline across retries so animations cannot monopolize the keyboard.
+#[derive(Default)]
+struct Layout {
+    revision: usize,
+    retry_at: Option<Instant>,
+}
+impl Layout {
+    fn changed(&mut self, revision: usize, now: Instant) -> bool {
+        if self.revision == revision {
+            return false;
+        }
+        self.revision = revision;
+        self.retry_at = Some(now + Duration::from_millis(80));
+        true
+    }
+    fn stale(&self) -> bool {
+        self.retry_at.is_some() || self.revision != REVISION.load(Ordering::Relaxed)
+    }
+}
+
 pub struct Hints {
+    layout: Layout,
     owner: HWND,
     target: HWND,
     bounds: RECT,
@@ -284,6 +312,10 @@ impl Hints {
             return None;
         }
         Some(Self {
+            layout: Layout {
+                revision: REVISION.load(Ordering::Relaxed),
+                retry_at: None,
+            },
             owner,
             target,
             bounds,
@@ -321,11 +353,46 @@ impl Hints {
         if !self.valid() {
             return false;
         }
-        if !self.badges.is_empty() {
+        let now = Instant::now();
+        if self.empty {
+            return now < self.deadline;
+        }
+        if self.layout.changed(REVISION.load(Ordering::Relaxed), now) {
+            if !self.badges.is_empty() {
+                self.deadline = now + Duration::from_secs(4);
+            }
+            self.overlay.hide();
+            self.badges.clear();
+            self.prefix.clear();
+            self.pending = Pending::default();
+        }
+        if let Some(at) = self.layout.retry_at {
+            if now >= self.deadline {
+                return false;
+            }
+            if now < at {
+                return true;
+            }
+            // Drop the old selection channel before queueing its replacement.
+            let (tx, results) = mpsc::channel();
+            let (select, rx) = mpsc::channel();
+            self.select = select;
+            self.results = results;
+            self.submission = scanner.submit(
+                self.target,
+                self.overlay.screen(),
+                self.owner as usize,
+                Some((tx, rx)),
+            );
+            self.layout = Layout {
+                revision: REVISION.load(Ordering::Relaxed),
+                retry_at: None,
+            };
+            self.show_loading_at = Some(now + Duration::from_millis(90));
             return true;
         }
-        if self.empty {
-            return Instant::now() < self.deadline;
+        if !self.badges.is_empty() {
+            return true;
         }
         let mut message = "Không có nhãn";
         let points = match self.results.try_recv() {
@@ -424,6 +491,9 @@ impl Hints {
     pub fn handle(&mut self, vk: u16, router: &mut Router) -> bool {
         if vk == VK_ESCAPE || !self.valid() {
             return false;
+        }
+        if self.layout.stale() {
+            return true;
         }
         if self.badges.is_empty() {
             if vk == VK_BACK {

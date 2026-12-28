@@ -36,6 +36,7 @@ use render::{draw, paint_button};
 pub const ICONS: u32 = WM_APP + 17;
 pub const RESOLVED: u32 = WM_APP + 16;
 const LOOKUP_TIMER: usize = 94;
+const IDLE_TIMER: usize = 95;
 pub const STATUS: u32 = WM_APP + 15;
 pub const RESULTS: u32 = WM_APP + 11;
 const CHANGED: u32 = WM_APP + 12;
@@ -203,6 +204,7 @@ impl Launcher {
         unsafe {
             let restore = GetForegroundWindow() == self.hwnd;
             ShowWindow(self.hwnd, SW_HIDE);
+            SetTimer(self.hwnd, IDLE_TIMER, 15000, None);
             SetWindowTextW(self.edit, w!(""));
             if restore && !self.previous.is_null() {
                 SetForegroundWindow(self.previous);
@@ -218,6 +220,7 @@ impl Launcher {
             return;
         };
         unsafe {
+            KillTimer(self.hwnd, IDLE_TIMER);
             self.previous = GetForegroundWindow();
             let r = info.rcWork;
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.previous).max(96) as i32;
@@ -288,10 +291,7 @@ impl Launcher {
                     .cloned()
                     .collect();
                 if !missing.is_empty() {
-                    let _ = self
-                        .search
-                        .load_icons
-                        .send((icon_side(self.layout_width), missing));
+                    self.search.icons(icon_side(self.layout_width), missing);
                 }
                 m.inspecting = visible.to_vec();
                 self.search.inspect(visible.to_vec());

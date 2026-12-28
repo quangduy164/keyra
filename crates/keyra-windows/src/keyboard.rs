@@ -3,8 +3,28 @@ use std::{
     cell::{Cell, RefCell},
     io,
     ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
 };
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, POINT};
+
+#[derive(Clone, Default)]
+pub struct Gesture {
+    id: usize,
+    latest: Arc<AtomicUsize>,
+}
+impl Gesture {
+    fn advance(&mut self) {
+        self.id = self.latest.fetch_add(1, Ordering::Release).wrapping_add(1);
+    }
+    pub fn current(&self) -> bool {
+        self.latest.load(Ordering::Acquire) == self.id
+    }
+}
+
 use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -13,6 +33,8 @@ use windows_sys::Win32::{
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    static GESTURE: RefCell<Gesture> = RefCell::default();
+    static RELEASE: Cell<Option<(POINT,Instant)>> = const {Cell::new(None)};
     static PRESS: Cell<Option<(HWND, CURSORINFO)>> = const { Cell::new(None) };
     static OFF_CAPS: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<Hyper> = RefCell::default();
@@ -29,6 +51,8 @@ pub fn enabled() -> bool {
 
 pub fn set_enabled(value: bool) {
     PRESS.set(None);
+    RELEASE.set(None);
+    GESTURE.with_borrow_mut(Gesture::advance);
     ENABLED.set(value);
     OFF_CAPS.set(false);
     MODE.set(None);
@@ -47,46 +71,74 @@ pub fn dragging(value: bool) {
     DRAGGING.set(value);
 }
 
-pub fn take_press() -> Option<(HWND, CURSORINFO)> {
-    PRESS.take()
+pub fn take_press(id: usize) -> Option<(HWND, CURSORINFO, Gesture)> {
+    let session = GESTURE.with_borrow(Clone::clone);
+    if session.id != id {
+        return None;
+    }
+    PRESS.take().map(|(w, info)| (w, info, session))
+}
+
+pub fn release_point() -> Option<POINT> {
+    RELEASE
+        .get()
+        .and_then(|(p, t)| (t.elapsed().as_millis() < 120).then_some(p))
+}
+pub fn released() -> bool {
+    RELEASE.get().is_some()
 }
 
 #[cfg(test)]
-pub(crate) fn simulate_caps_press() {
-    control(ARM, true);
+pub(crate) fn simulate_caps(down: bool) -> usize {
+    control(if down { ARM } else { DISMISS }, true);
+    GESTURE.with_borrow(|g| g.id)
 }
 
-fn control(key: u16, down: bool) {
-    // The hook and the message pump share a thread. Capture before posting:
-    // a fast swipe can already be several characters away when ARM is read.
-    if key == ARM {
+// Window callbacks can run with the default DPI context. Keep both ends
+// in the same physical coordinate space as Drag::update.
+fn capture(press: bool) -> Option<(HWND, CURSORINFO)> {
+    use windows_sys::Win32::UI::HiDpi::*;
+    unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if previous.is_null() {
+            return None;
+        }
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
-        unsafe {
-            use windows_sys::Win32::UI::HiDpi::*;
-            // A low-level hook can run with the process default DPI context,
-            // even though the message loop is per-monitor aware. Capture in
-            // the same pixel space as Drag::update, then restore the caller.
-            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let window = GetForegroundWindow();
-            // The cursor shape can be hidden or stale in terminal panes. Read
-            // the physical hotspot separately, before querying the shape.
-            let mut origin = Default::default();
-            let valid = GetPhysicalCursorPos(&mut origin) != 0 && GetCursorInfo(&mut info) != 0;
-            info.ptScreenPos = origin;
-            if !previous.is_null() {
-                SetThreadDpiAwarenessContext(previous);
-            }
-            PRESS.set((valid && !previous.is_null()).then_some((window, info)));
-        }
+        let window = GetForegroundWindow();
+        let mut origin = POINT::default();
+        let ok =
+            GetPhysicalCursorPos(&mut origin) != 0 && (!press || GetCursorInfo(&mut info) != 0);
+        info.ptScreenPos = origin;
+        SetThreadDpiAwarenessContext(previous);
+        ok.then_some((window, info))
+    }
+}
+
+fn control(key: u16, down: bool) {
+    let mut data = down as isize;
+    if key == ARM {
+        GESTURE.with_borrow_mut(|g| {
+            g.advance();
+            data = g.id as isize;
+        });
+        RELEASE.set(None);
+        PRESS.set(capture(true));
     } else if key == DISMISS {
-        PRESS.set(None);
+        if down && let Some((_, info)) = capture(false) {
+            RELEASE.set(Some((info.ptScreenPos, Instant::now())));
+        } else {
+            // A chord or Esc is cancellation, never a final swipe.
+            GESTURE.with_borrow_mut(Gesture::advance);
+            PRESS.set(None);
+            RELEASE.set(None);
+        }
     }
     // SAFETY: queue only the mapped command, never arbitrary text.
     unsafe {
-        PostMessageW(OWNER.get(), CONTROL_EVENT, key as usize, down as isize);
+        PostMessageW(OWNER.get(), CONTROL_EVENT, key as usize, data);
     }
 }
 
@@ -269,7 +321,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 let waiting = hyper.waiting_for_chord();
                 let result = hyper.event(key, down);
                 if waiting != hyper.waiting_for_chord() {
-                    control(if waiting { DISMISS } else { ARM }, true);
+                    control(if waiting { DISMISS } else { ARM }, key == Key::Caps);
                 }
                 if !down && vk == VK_CAPITAL {
                     control(VK_CAPITAL, false);
@@ -501,4 +553,20 @@ fn tap(key: u16) -> isize {
         }
     }
     1
+}
+
+#[test]
+fn released_swipe_survives_until_next_press_but_chord_cancels_it() {
+    simulate_caps(true);
+    let first = GESTURE.with_borrow(Clone::clone);
+    simulate_caps(false);
+    if released() {
+        assert!(first.current());
+    }
+    simulate_caps(true);
+    assert!(!first.current());
+    let second = GESTURE.with_borrow(Clone::clone);
+    control(DISMISS, false);
+    assert!(!second.current());
+    assert!(release_point().is_none());
 }

@@ -10,7 +10,8 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const LINK_PREFETCH: usize = 82;
+pub const IDLE: usize = 84;
+const PREFETCH: usize = 82;
 const NOTICE: usize = 83;
 pub const HELP: usize = 81;
 
@@ -79,7 +80,7 @@ impl Controls {
         }
     }
     fn hide(&mut self) {
-        self.timer(LINK_PREFETCH, 0);
+        self.timer(PREFETCH, 0);
         self.timer(NOTICE, 0);
         self.timer(HELP, 0);
         self.armed = false;
@@ -98,6 +99,7 @@ impl Controls {
     pub fn hints_requested(&mut self) {
         self.reset();
         self.last_caps = None;
+        self.timer(IDLE, 15000);
     }
     pub fn missed_hint(&mut self) {
         if self.armed || self.help.is_some() || self.wheel.is_some() {
@@ -117,8 +119,17 @@ impl Controls {
     }
     pub fn tick(&mut self, id: usize) {
         match id {
-            LINK_PREFETCH if self.armed => {
-                self.timer(LINK_PREFETCH, 0);
+            IDLE if !self.armed
+                && self.wheel.is_none()
+                && self.drag.is_none()
+                && self.help.is_none() =>
+            {
+                self.timer(IDLE, 0);
+                self.scanner = Default::default();
+                self.router.idle();
+            }
+            PREFETCH if self.armed => {
+                self.timer(PREFETCH, 0);
                 self.scanner.prepare();
             }
             NOTICE => {
@@ -128,7 +139,7 @@ impl Controls {
                 }
             }
             HELP if self.armed => {
-                self.timer(LINK_PREFETCH, 0);
+                self.timer(PREFETCH, 0);
                 self.timer(HELP, 0);
                 self.armed = false;
                 self.router.prepare();
@@ -160,10 +171,12 @@ impl Controls {
             scroll.tick(&mut self.router);
         }
     }
-    pub fn event(&mut self, vk: u16, down: bool) {
+    pub fn event(&mut self, vk: u16, data: isize) {
+        let down = data != 0;
         match (vk, down) {
             (ARM, true) => {
-                self.drag = Drag::arm(&mut self.scanner);
+                self.timer(IDLE, 15000);
+                self.drag = Drag::arm(&mut self.scanner, data as usize);
                 if self.drag.is_some() {
                     self.clock.set(8);
                 }
@@ -178,7 +191,9 @@ impl Controls {
                     // Chromium still serializes accessibility calls internally.
                     // Give an emerging link drag a chance to cancel the scan.
                     if self.drag.as_ref().is_some_and(Drag::over_link) {
-                        self.timer(LINK_PREFETCH, 50);
+                        self.timer(PREFETCH, 50);
+                    } else if self.drag.is_some() {
+                        self.timer(PREFETCH, 32);
                     } else {
                         self.scanner.prepare();
                     }
@@ -187,7 +202,8 @@ impl Controls {
             }
             (DISMISS, _) => {
                 self.hide();
-                if self.drag.take().is_some() {
+                if let Some(mut drag) = self.drag.take() {
+                    drag.finish(&mut self.scanner);
                     self.clock.set(0);
                 }
             }

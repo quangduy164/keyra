@@ -113,4 +113,51 @@ impl Node {
                     ) >= 0)
         }
     }
+
+    pub fn select_range(&self, a: Point, b: Point) -> bool {
+        unsafe {
+            let Some(text) = owned(atspi_accessible_get_text_iface(self.ptr())) else {
+                return false;
+            };
+            let ptr = text.as_ptr().cast();
+            let offset = |[x, y]: Point| {
+                atspi_text_get_offset_at_point(ptr, x, y, ATSPI_COORD_TYPE_WINDOW, null_mut())
+            };
+            let (a, b) = (offset(a), offset(b));
+            let (lo, hi) = (a.min(b), a.max(b));
+            if lo < 0 || hi > atspi_text_get_character_count(ptr, null_mut()) {
+                return false;
+            }
+            match atspi_text_get_n_selections(ptr, null_mut()) {
+                0 => atspi_text_add_selection(ptr, lo, hi, null_mut()) != 0,
+                1 => atspi_text_set_selection(ptr, 0, lo, hi, null_mut()) != 0,
+                _ => false,
+            }
+        }
+    }
+    pub fn named(&self, expected: &str, description: bool) -> bool {
+        unsafe {
+            let ptr = if description {
+                atspi_accessible_get_description(self.ptr(), null_mut())
+            } else {
+                atspi_accessible_get_name(self.ptr(), null_mut())
+            };
+            let value: Option<glib::GString> = from_glib_full(ptr);
+            value.as_deref() == Some(expected)
+        }
+    }
+    pub fn select_tab(&self) -> bool {
+        let Some(parent) = self.parent() else {
+            return false;
+        };
+        unsafe {
+            let Some(sel) = owned(atspi_accessible_get_selection_iface(parent.ptr())) else {
+                return false;
+            };
+            let index = atspi_accessible_get_index_in_parent(self.ptr(), null_mut());
+            index >= 0
+                && parent.children().nth(index as usize).as_ref() == Some(self)
+                && atspi_selection_select_child(sel.as_ptr().cast(), index, null_mut()) != 0
+        }
+    }
 }

@@ -22,4 +22,4 @@ Mặc định tắt tracing. Dùng `warn` nếu chỉ cần lỗi. Log mới ra 
 
 ## Ubuntu
 
-Chạy `keyra info`, xem log GNOME bằng `journalctl --user -b -f`. Thử riêng GTK và AT-SPI theo [hướng dẫn kiểm thử](testing.md). Biến KEYRA_LOG chỉ áp dụng cho Windows.
+Chạy `keyra info`, xem log GNOME bằng `journalctl --user -b -f`. Thử riêng GTK và AT-SPI theo [hướng dẫn kiểm thử](testing.md). Với bài kiểm thử AT-SPI, đặt `KEYRA_LOG=debug` để worker ghi thời gian xử lý và số mục ra stderr. Không ghi nội dung chữ. Ctrl + Alt + Esc hoặc `keyra caps-off` khôi phục Caps Lock.

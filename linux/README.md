@@ -1,6 +1,6 @@
 # Keyra · Ubuntu 24.04 LTS · GNOME 46 Wayland
 
-Bản thử nghiệm 6 có năm thao tác:
+Bản thử nghiệm 7 có năm thao tác:
 
 | Phím | Chức năng |
 | --- | --- |
@@ -10,12 +10,12 @@ Bản thử nghiệm 6 có năm thao tác:
 | Caps + ↑/↓ | Cuộn trang, giữ để tăng tốc. |
 | Caps + H | Bật hoặc tắt Hyper. |
 
-## Cài hoặc cập nhật
+## Cài lần đầu
 
-Với Preview 1–5, chạy `keyra disable` trước khi cài. Nếu đã đổi Caps thành Super bằng Preview 1, chạy thêm `keyra caps-off` bằng bản cũ trước khi nâng cấp nếu muốn bỏ ánh xạ đó. Trong thư mục chứa gói:
+Dùng Ubuntu Desktop 24.04 amd64, GNOME Shell 46, phiên Wayland. Mở Terminal tại thư mục chứa gói:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview6_amd64.deb
+sudo apt install ./keyra-ubuntu24.04-preview7_amd64.deb
 keyra prepare
 ```
 
@@ -32,21 +32,24 @@ keyra info
 ## Cách dùng
 
 - Đặt con trỏ trên chữ trong cửa sổ hiện tại, giữ Caps, di một ngón trên touchpad hoặc di chuột ít nhất 5 pixel. Không cần nhấn touchpad. Thả Caps để kết thúc bôi đen. Nhấn Ctrl + C nếu muốn sao chép. Nếu chỉ giữ Caps khoảng 600 ms, Keyra hiện hướng dẫn. Tắt Hyper bằng Caps + H thì chạm Caps để chuyển gõ hoa; vẫn dùng Caps + H để bật lại.
-- Keyra xác nhận vùng chữ qua AT-SPI, không đọc nội dung để dò chữ. Bỏ qua ô mật khẩu, nút và vùng terminal được nhận diện. Ứng dụng cần hỗ trợ bôi đen. Nếu chưa thấy bôi đen, giữ Caps thêm một chút trước khi vuốt. Nếu không di chuyển được con trỏ khi giữ phím, kiểm tra tùy chọn tắt touchpad khi gõ.
-- Với Caps + F, thả hai phím, đợi nhãn rồi gõ. Backspace nhập lại, Esc đóng. Một số ứng dụng thiếu thông tin AT-SPI; có thể kiểm tra Chrome tại `chrome://accessibility`.
+- Keyra dùng AT-SPI để nhận diện chữ, gồm terminal. Với liên kết, chỉ chọn trong cùng vùng chữ nếu ứng dụng hỗ trợ đặt vùng chọn. Bỏ qua nút và ô mật khẩu. Khi vuốt nhanh, Keyra chờ kết quả tối đa 150 ms sau khi thả Caps, hủy nếu đổi cửa sổ hoặc di chuyển tiếp. Nếu con trỏ đứng im khi giữ phím, kiểm tra chế độ tắt touchpad khi gõ. Chạm hai ngón để nhấp phải do hệ điều hành xử lý.
+- Caps + F nhận sớm mã nhãn trong 500 ms đầu. Backspace nhập lại, Esc đóng. Nếu không có nhãn trong Chrome, kiểm tra `chrome://accessibility`.
 - Trong launcher dùng ↑/↓, Enter để mở hoặc chuyển cửa sổ, Ctrl + Enter để yêu cầu mở mới. Quản lý tệp → + Thêm tệp; Gỡ chỉ xóa khỏi danh sách. Tệp, điểm sử dụng và bí danh nằm tại `~/.config/keyra/`. Có thể thêm dòng `gc=Google Chrome` vào `aliases.txt`.
 
 ## Khác biệt với Windows
 
 - Wayland dùng vùng chữ do ứng dụng cung cấp thay cho kiểu con trỏ chữ I. Vuốt rất nhanh hoặc ứng dụng tự vẽ chữ có thể không được nhận diện.
-- Cuộn có thể làm con trỏ di chuyển tạm thời. Vùng cuộn được phát hiện lúc quét nhãn. Khi giữ Caps đứng yên, Keyra có thể quét trước sau 160 ms. Chỉ dùng kết quả trong cùng lần giữ, tối đa 750 ms, và xác minh lại trước khi nhấp. Tiến trình AT-SPI nghỉ khoảng 8 giây rồi thoát.
-- Việc chuyển về tệp đang mở dựa vào tiêu đề cửa sổ, không dò tab nền. Cấu hình GNOME thay cho TOML và cơ chế khởi động Windows.
+- Cuộn ưu tiên vùng đã ghim, vùng chứa tiêu điểm rồi vùng lớn nhất. Nếu chưa có kết quả sau 100 ms hoặc thả phím sớm, dùng giữa cửa sổ. Con trỏ có thể di chuyển tạm thời.
+- Nhãn được quét trước sau 160 ms giữ yên. Keyra có thể dùng lại kết quả trong 1,2 giây trên cùng cửa sổ sau kiểm tra mẫu, kiểm tra luân phiên tối đa 8 mục mỗi 350 ms và xác minh mục trước khi bấm. Không phát hiện được mọi thay đổi trong ứng dụng.
+- Enter ưu tiên cửa sổ đang mở. Nếu chưa tìm thấy, thử tab nền có đường dẫn đầy đủ duy nhất qua AT-SPI. Ctrl + Enter yêu cầu cửa sổ mới nếu ứng dụng hỗ trợ. Khi không hỗ trợ, Keyra mở theo mặc định của hệ thống. Danh sách hiển thị theo nhóm 40 mục. Sau khi đóng bằng Esc hoặc chọn kết quả, GTK chờ khoảng 15 giây để mở lại nhanh. Worker AT-SPI nghỉ khoảng 8 giây rồi thoát.
 
 ## Rust Core
 
 Gói cài một chương trình Rust `/usr/bin/keyra`. Giao diện GTK4 (gtk-rs) gọi trực tiếp `keyra-core`. GNOME Shell dùng GJS để nhận phím, vẽ nhãn và chuyển cửa sổ. Tiện ích trao đổi JSON theo dòng với `keyra launcher --shell` và `keyra --scan` (AT-SPI). Không cần Python. Cả hai hệ điều hành dùng chung thuật toán Rust, bí danh mặc định và lịch sử có chu kỳ giảm điểm 7 ngày. Lịch sử Preview 3 được nhập từ `usage.json` nếu chưa có `usage.tsv`. Bản JSON cũ được giữ nguyên. Khi đóng gói, Rust sinh `core.js` cho GNOME từ bảng nhãn, ngưỡng kéo và tốc độ cuộn chung.
 
 ## Khôi phục và kiểm thử
+
+**Ctrl + Alt + Esc** hoặc menu K → Khôi phục Caps Lock gỡ ánh xạ Caps. Dùng `keyra caps-on` để bật lại. Nếu tổ hợp bị ứng dụng khác giữ, chạy `keyra caps-off`.
 
 `keyra disable` tắt tiện ích, trả lại Super + Space và gỡ lớp phím đang dùng. `keyra caps-off` gỡ riêng ánh xạ Caps. Để gỡ gói chạy `sudo apt remove keyra` sau khi tắt.
 

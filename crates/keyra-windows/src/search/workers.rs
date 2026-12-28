@@ -1,9 +1,17 @@
 use super::*;
 
-pub(super) fn spawn(name: &'static str, run: impl FnOnce() + Send + 'static) {
-    if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(run) {
+pub(super) fn start<T: Send + 'static>(
+    name: &'static str,
+    run: impl FnOnce(Receiver<T>) + Send + 'static,
+) -> Sender<T> {
+    let (tx, rx) = mpsc::channel();
+    if let Err(error) = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || run(rx))
+    {
         tracing::warn!(worker=name,code=?error.raw_os_error(),"worker spawn failed");
     }
+    tx
 }
 
 fn init(mode: COINIT) -> bool {
@@ -14,7 +22,6 @@ fn init(mode: COINIT) -> bool {
     result.is_ok()
 }
 
-type Icons = Vec<(String, Option<crate::ui::Icon>)>;
 pub(super) fn icons(window: usize, jobs: Receiver<(u32, Vec<Item>)>, ready: Sender<Icons>) {
     use crate::ui::Icon;
     if !init(COINIT_APARTMENTTHREADED) {

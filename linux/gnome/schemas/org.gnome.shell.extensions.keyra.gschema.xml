@@ -8,6 +8,7 @@
     <key name="keyra-toggle" type="as"><default>['&lt;Mod3&gt;h']</default></key>
     <key name="keyra-up" type="as"><default>['&lt;Mod3&gt;Up']</default></key>
     <key name="keyra-down" type="as"><default>['&lt;Mod3&gt;Down']</default></key>
+    <key name="keyra-emergency" type="as"><default>['&lt;Control&gt;&lt;Alt&gt;Escape']</default></key>
     <key name="keyra-cancel" type="as"><default>['&lt;Mod3&gt;Escape']</default></key>
   </schema>
 </schemalist>

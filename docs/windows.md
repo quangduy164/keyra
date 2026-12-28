@@ -81,7 +81,7 @@ Thao tác này cũng dùng được với chuột. Nếu ứng dụng dùng con 
 
 Nếu bộ quét bận, mất kết nối hoặc quá thời gian, Keyra báo riêng để bạn thử lại. “Không có nhãn” nghĩa là đã quét xong nhưng danh sách trống. Xem [cách đọc log](debugging.md).
 
-Bạn có thể bấm F ngay. Keyra chuẩn bị nhãn ngay khi giữ Caps lần đầu. Riêng khi con trỏ là bàn tay, Keyra chờ 50 ms trước khi quét để ưu tiên vuốt chọn chữ. Bấm F trong lúc chờ vẫn quét ngay. Nếu bạn đang cuộn hoặc bôi đen liên tiếp, Keyra bỏ qua bước quét sớm trong 3 giây sau lần giữ Caps trước. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
+Bạn có thể bấm F ngay. Khi con trỏ có thể dùng để bôi đen, Keyra chờ 32 ms (50 ms với con trỏ bàn tay) trước khi quét sớm để ưu tiên thao tác vuốt. Ở vị trí khác Keyra có thể quét ngay. Bấm F trong lúc chờ vẫn quét ngay. Nếu bạn đang cuộn hoặc bôi đen liên tiếp, Keyra bỏ qua bước quét sớm trong 3 giây sau lần giữ Caps trước. Khi giữ Caps đến lúc hiện hướng dẫn, Keyra cũng chuẩn bị nhãn. Nếu đóng bằng Esc rồi mở lại trong 1,5 giây, Keyra có thể dùng lại nhãn khi cửa sổ và bố cục vẫn giữ nguyên. Khi Windows báo bố cục thay đổi, Keyra ẩn nhãn cũ và quét lại sau khi giao diện ổn định. Hãy gõ mã mới sau khi nhãn hiện lại. Mã nhãn gõ sớm trong khi quét có thể được thực hiện ngay khi có kết quả, trong tối đa 500 ms. Backspace xóa mã, Esc hủy.
 
 Bật Hyper bằng **Caps + H** nếu biểu tượng K đang xám. Trong cửa sổ cần thao tác, nhấn **Caps + F** rồi thả cả hai phím. Cũng có thể chọn **F** từ menu Keyra.
 

@@ -1,3 +1,4 @@
+import {place} from './gnome/layout.js';
 import assert from 'node:assert/strict';
 import {Selection} from './gnome/drag.js';
 
@@ -33,3 +34,19 @@ pending.ready = true;
 pending.update([30, 50]);
 assert.deepEqual(events, []);
 console.log('Drag threshold, replay, no movement, single release and late result OK');
+
+const used = [];
+const frame = {x: -600, y: 10, width: 600, height: 300};
+const point = Object.freeze({x: -5, y: 10});
+assert.deepEqual(place(used, point, frame, 40, 24), [-40, 10]);
+assert.deepEqual(place(used, point, frame, 40, 24), [-80, 10]);
+
+// Release can arrive before the AT-SPI probe returns.
+events.length = 0;
+const quick = new Selection([40, 50], pointer, 5);
+quick.released = [12, 51];
+quick.ready = true;
+quick.update(quick.released);
+quick.finish();
+assert.deepEqual(events, [[40, 50], 'down', [12, 51], 'up']);
+console.log('Reverse swipe and bounded badge placement OK');

@@ -52,9 +52,9 @@ fn verify_visible_controls() {
         writeln!(input, "{data}").unwrap();
         let start = Instant::now();
         loop {
-            pump();
+            glib::MainContext::default().iteration(false);
+            std::thread::yield_now();
             if let Ok(line) = rx.try_recv() {
-                eprintln!("{data} -> {line}");
                 break serde_json::from_str::<Value>(&line).unwrap();
             }
             assert!(start.elapsed() < Duration::from_secs(8));
@@ -71,7 +71,26 @@ fn verify_visible_controls() {
             expected
         );
     }
+    let mut timings = Vec::new();
+    for _ in 0..21 {
+        let start = Instant::now();
+        let sample = request(json!({"pid":pid}));
+        assert!(!sample[2].as_array().unwrap().is_empty());
+        timings.push(start.elapsed().as_micros());
+    }
+    timings.sort_unstable();
+    eprintln!(
+        "GTK scan n=21 median={} us p95={} us",
+        timings[10], timings[19]
+    );
+    let panes = request(json!({"pid":pid,"scroll":true}));
+    assert_eq!(panes[2], json!([]));
+    assert_eq!(
+        request(json!({"tab":"/fixture/missing","windows":[[7,null,"Unknown",pid]]})),
+        Value::Null
+    );
     let data = request(json!({"pid":pid}));
+    assert_eq!(request(json!({"check":0})), false);
     let points = data[2].as_array().unwrap();
     let index = points
         .iter()
@@ -83,6 +102,7 @@ fn verify_visible_controls() {
         pump()
     }
     assert_eq!(request(json!({"index":index})), false);
+    assert_eq!(request(json!({"check":0})), true);
     drop(input);
     assert!(worker.wait().unwrap().success());
     win.close();

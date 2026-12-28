@@ -180,7 +180,7 @@ fn native_caps_swipe() {
             pt
         };
         let mut scanner = crate::hints::Scanner::default();
-        for (a, b) in [(9, 12), (12, 9)] {
+        for (a, b, quick) in [(9, 12, false), (12, 9, false), (9, 12, true), (12, 9, true)] {
             let (from, to) = (point(a), point(b));
             SendMessageW(edit, EM_SETSEL, 0, 0);
             assert_ne!(SetPhysicalCursorPos(from.x, from.y), 0);
@@ -190,15 +190,22 @@ fn native_caps_swipe() {
             // Low-level keyboard callbacks can enter under the process
             // default DPI context instead of the UI thread's context.
             let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
-            keyboard::simulate_caps_press();
+            let id = keyboard::simulate_caps(true);
             SetThreadDpiAwarenessContext(previous);
             assert_ne!(SetPhysicalCursorPos(to.x, to.y), 0);
             pump();
-            let mut drag = Drag::arm(&mut scanner).expect("EDIT should accept drag");
+            if quick {
+                keyboard::simulate_caps(false);
+            }
+            let mut drag = Drag::arm(&mut scanner, id).expect("EDIT should accept drag");
             assert_eq!((drag.origin.x, drag.origin.y), (from.x, from.y));
             assert_eq!(WindowFromPoint(to), edit);
-            assert_eq!(drag.update(&mut scanner), Some(true));
-            pump();
+            if !quick {
+                assert_eq!(drag.update(&mut scanner), Some(true));
+                pump();
+                keyboard::simulate_caps(false);
+            }
+            drag.finish(&mut scanner);
             drop(drag);
             pump();
             let sel = SendMessageW(edit, EM_GETSEL, 0, 0);

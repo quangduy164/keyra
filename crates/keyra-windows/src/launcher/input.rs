@@ -24,6 +24,22 @@ impl Launcher {
                         self.redraw();
                     }
                 }
+                WM_TIMER if msg.wParam == IDLE_TIMER => {
+                    unsafe {
+                        KillTimer(self.hwnd, IDLE_TIMER);
+                    }
+                    if !self.visible() {
+                        self.search.idle();
+                        MODEL.with_borrow_mut(|m| {
+                            m.rows = Vec::new();
+                            m.inspecting.clear();
+                            m.states.clear();
+                            if m.icons.len() > 32 {
+                                m.icons.clear();
+                            }
+                        });
+                    }
+                }
                 WM_TIMER if msg.wParam == LOOKUP_TIMER => {
                     if self.pending.borrow().is_some() {
                         tracing::warn!("window lookup timed out");

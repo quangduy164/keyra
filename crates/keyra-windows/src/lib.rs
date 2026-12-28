@@ -252,12 +252,14 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Resu
                 continue;
             }
             if msg.message == WM_TIMER && msg.wParam != hints::TIMER {
-                controls.tick(msg.wParam);
+                if msg.wParam != controls::IDLE || hints.is_none() {
+                    controls.tick(msg.wParam);
+                }
                 continue;
             }
             if msg.message == keyboard::CONTROL_EVENT {
                 if keyboard::enabled() {
-                    controls.event(msg.wParam as u16, msg.lParam != 0);
+                    controls.event(msg.wParam as u16, msg.lParam);
                 }
                 continue;
             }

@@ -64,6 +64,7 @@ pub enum Job {
     SelectText {
         window: usize,
         origin: POINT,
+        gesture: crate::keyboard::Gesture,
         positions: Receiver<POINT>,
     },
 }
@@ -126,9 +127,10 @@ fn serve(jobs: Receiver<Job>) -> Result<()> {
             Job::SelectText {
                 window,
                 origin,
+                gesture,
                 positions,
             } => {
-                if let Err(e) = select_text(&api, window, origin, positions) {
+                if let Err(e) = select_text(&api, window, origin, positions, gesture) {
                     tracing::warn!(hresult = e.code().0, "selection failed");
                 }
                 continue;

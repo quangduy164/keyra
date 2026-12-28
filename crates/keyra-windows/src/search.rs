@@ -3,6 +3,7 @@
 pub use keyra_core::search::{Entry, Item, Usage, rank};
 use keyra_core::search::{aliases, apply_aliases};
 use std::{
+    cell::OnceCell,
     fs, io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
@@ -56,56 +57,89 @@ enum DocumentJob {
     Open(OpenRequest),
 }
 
+type Icons = Vec<(String, Option<crate::ui::Icon>)>;
+
+// Keep the catalog warm. The three interactive workers own no persistent
+// data and can release their COM apartments when the launcher goes idle.
 pub struct Search {
-    pub icons: Receiver<Vec<(String, Option<crate::ui::Icon>)>>,
-    pub load_icons: Sender<(u32, Vec<Item>)>,
-    resolve: Sender<OpenRequest>,
+    window: usize,
+    pub icons: Receiver<Icons>,
+    ready: Sender<Icons>,
+    load_icons: OnceCell<Sender<(u32, Vec<Item>)>>,
+    resolve: OnceCell<Sender<OpenRequest>>,
+    done: Sender<Resolution>,
     pub resolved: Receiver<Resolution>,
-    inspect: Sender<DocumentJob>,
+    inspect: OnceCell<Sender<DocumentJob>>,
+    updates: Sender<Vec<(String, Status)>>,
     pub states: Receiver<Vec<(String, Status)>>,
     pub refresh: Sender<()>,
     pub results: Receiver<Vec<Item>>,
 }
 impl Search {
+    pub fn idle(&mut self) {
+        self.load_icons.take();
+        self.inspect.take();
+        self.resolve.take();
+    }
+    pub fn icons(&self, side: u32, items: Vec<Item>) {
+        let tx = self.load_icons.get_or_init(|| {
+            let window = self.window;
+            let ready = self.ready.clone();
+            workers::start("keyra-icons", move |jobs| {
+                workers::icons(window, jobs, ready)
+            })
+        });
+        let _ = tx.send((side, items));
+    }
+    fn documents(&self) -> &Sender<DocumentJob> {
+        self.inspect.get_or_init(|| {
+            let window = self.window;
+            let done = self.done.clone();
+            let updates = self.updates.clone();
+            workers::start("keyra-status", move |requests| {
+                workers::documents(window, requests, updates, done)
+            })
+        })
+    }
     pub fn inspect(&self, items: Vec<Item>) {
-        let _ = self.inspect.send(DocumentJob::Visible(items));
+        if !items.is_empty() || self.inspect.get().is_some() {
+            let _ = self.documents().send(DocumentJob::Visible(items));
+        }
     }
     pub fn resolve(&self, request: OpenRequest) -> bool {
         if request.item.app {
-            self.resolve.send(request).is_ok()
+            let tx = self.resolve.get_or_init(|| {
+                let window = self.window;
+                let done = self.done.clone();
+                workers::start("keyra-app-lookup", move |opens| {
+                    workers::applications(window, opens, done)
+                })
+            });
+            tx.send(request).is_ok()
         } else {
-            self.inspect.send(DocumentJob::Open(request)).is_ok()
+            self.documents().send(DocumentJob::Open(request)).is_ok()
         }
     }
 
     pub fn new(window: usize) -> Self {
-        let (load_icons, jobs) = mpsc::channel::<(u32, Vec<Item>)>();
         let (ready, icons) = mpsc::channel();
-        let (inspect, requests) = mpsc::channel::<DocumentJob>();
         let (updates, states) = mpsc::channel();
-        let (resolve, opens) = mpsc::channel::<OpenRequest>();
         let (done, resolved) = mpsc::channel();
-        let (refresh, rx) = mpsc::channel();
         let (tx, results) = mpsc::channel();
-
-        workers::spawn("keyra-icons", move || workers::icons(window, jobs, ready));
-        let file_done = done.clone();
-        workers::spawn("keyra-app-lookup", move || {
-            workers::applications(window, opens, done)
-        });
-        workers::spawn("keyra-status", move || {
-            workers::documents(window, requests, updates, file_done)
-        });
-        workers::spawn("keyra-search", move || workers::catalog(window, rx, tx));
+        let refresh = workers::start("keyra-search", move |rx| workers::catalog(window, rx, tx));
         Self {
+            window,
+            ready,
+            updates,
+            done,
             icons,
-            load_icons,
             refresh,
             results,
-            inspect,
             states,
-            resolve,
             resolved,
+            load_icons: OnceCell::new(),
+            inspect: OnceCell::new(),
+            resolve: OnceCell::new(),
         }
     }
 }

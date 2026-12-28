@@ -6,6 +6,7 @@ use windows_sys::Win32::{
 };
 
 pub struct Drag {
+    gesture: keyboard::Gesture,
     origin: POINT,
     control: HWND,
     armed_at: std::time::Instant,
@@ -115,8 +116,8 @@ fn drag_inputs(origin: POINT, current: POINT) -> [INPUT; 2] {
 }
 
 impl Drag {
-    pub fn arm(scanner: &mut crate::hints::Scanner) -> Option<Self> {
-        let (window, info) = keyboard::take_press()?;
+    pub fn arm(scanner: &mut crate::hints::Scanner, id: usize) -> Option<Self> {
+        let (window, info, gesture) = keyboard::take_press(id)?;
         unsafe {
             if window.is_null()
                 || GetForegroundWindow() != window
@@ -145,6 +146,7 @@ impl Drag {
                 return None;
             };
             Some(Self {
+                gesture,
                 control,
                 armed_at: std::time::Instant::now(),
                 origin: info.ptScreenPos,
@@ -184,7 +186,43 @@ impl Drag {
     }
 
     pub fn update(&mut self, scanner: &mut crate::hints::Scanner) -> Option<bool> {
-        let p = self.position()?;
+        if !self.gesture.current() {
+            return None;
+        }
+        if keyboard::released() {
+            return Some(self.held);
+        }
+        self.update_at(scanner, self.position()?)
+    }
+
+    pub fn finish(&mut self, scanner: &mut crate::hints::Scanner) {
+        if !self.gesture.current() {
+            return;
+        }
+        let (Some(end), Some(now)) = (keyboard::release_point(), self.position()) else {
+            return;
+        };
+        if self.held {
+            // Avoid moving the pointer if it has not drifted after Caps-up.
+            if (end.x, end.y) != (now.x, now.y)
+                && unsafe { GetAsyncKeyState(VK_LBUTTON.into()) } < 0
+                && unsafe { GetAncestor(WindowFromPoint(end), GA_ROOT) } == self.window
+            {
+                let events = [
+                    absolute(end, 0),
+                    mouse(MOUSEEVENTF_LEFTUP, 0, 0),
+                    absolute(now, 0),
+                ];
+                self.held = unsafe { SendInput(3, events.as_ptr(), size_of::<INPUT>() as i32) } < 2;
+            }
+        } else if matches!(self.target, Target::Selecting(..) | Target::Hand) || !moved(end, now) {
+            // A short gesture may end before the first frame. Do not replay
+            // a delayed native press if the user has already moved away.
+            let _ = self.update_at(scanner, end);
+        }
+    }
+
+    fn update_at(&mut self, scanner: &mut crate::hints::Scanner, p: POINT) -> Option<bool> {
         if !self.held {
             if unsafe { GetAsyncKeyState(VK_LBUTTON.into()) } < 0 {
                 return None;
@@ -213,7 +251,8 @@ impl Drag {
                 }
                 tracing::debug!(link = matches!(self.target, Target::Hand), "drag started");
                 if matches!(self.target, Target::Hand) {
-                    let sender = scanner.select_text(self.window, self.origin);
+                    let sender =
+                        scanner.select_text(self.window, self.origin, self.gesture.clone());
                     sender.send(p).ok()?;
                     self.target = Target::Selecting(sender, p);
                     keyboard::dragging(true);
@@ -244,12 +283,7 @@ impl Drag {
 
 impl Drop for Drag {
     fn drop(&mut self) {
-        if let Target::Selecting(sender, last) = &self.target {
-            if let Some(p) = self.position()
-                && (p.x != last.x || p.y != last.y)
-            {
-                let _ = sender.send(p);
-            }
+        if matches!(self.target, Target::Selecting(..)) {
             keyboard::dragging(false);
         }
         if self.held {

@@ -60,3 +60,9 @@ Với IDC_HAND trên chữ bấm được, luồng keyra-text tách khỏi quét
 Các phím cuộn và bảng hướng dẫn đi qua CONTROL_EVENT. controls.rs quản lý timer theo thời gian giữ Caps và cuộn. Kiểm tra thả Caps trước ↑/↓ có dừng cuộn và dùng lại phím mũi tên bình thường không.
 
 Mở từ cửa sổ đang nhập liệu, nhấn Esc và kiểm tra focus. Với cấu hình mặc định `commands = []` kiểm tra menu H/F/Q. Chỉ kiểm tra phím số khi đã cấu hình thêm lệnh. Kiểm tra khi shortcut đã bị chiếm, khi đổi file cấu hình và khi mở lại sau Quit. Kiểm tra DPI 100% và 150% trên máy nhiều màn hình.
+
+## Kết thúc thao tác và thời gian nghỉ trên Windows
+
+- Mỗi lần nhấn Caps có mã riêng đi kèm ARM. Hook lưu cả tọa độ thả Caps, còn tổ hợp phím khác hủy lần vuốt. Nếu lượt vuốt kết thúc trước khung đầu, chỉ phát lại khi điểm cuối còn mới (dưới 120 ms), cửa sổ vẫn đúng và chuột chưa đi xa. Terminal cần xác nhận vùng chữ trước khi kéo. Worker chọn liên kết kiểm tra mã phiên trước khi gọi Select; lệnh đã gửi cho ứng dụng không thể thu hồi.
+- Khi nhận sự kiện thay đổi bố cục, phiên nhãn từ chối phím cũ, ẩn nhãn ở lần kiểm tra tiếp theo và đợi 80 ms ổn định. Timer 100 ms quyết định lúc quét lại. Kênh chọn của lần trước được đóng trước khi gửi yêu cầu mới. Nếu giao diện thay đổi liên tục, dừng chờ sau 4 giây.
+- Sau 15 giây đóng launcher, timer ngắt các kênh tải icon, dò cửa sổ và trạng thái tài liệu, giải phóng danh sách kết quả và xóa cache icon nếu quá 32 mục. Danh mục ứng dụng và lịch sử vẫn sẵn sàng. Timer Caps kiểm tra lúc nghỉ, ngắt hook theo dõi bố cục, worker quét, chọn chữ và cuộn, giữ ghim còn hợp lệ. Không đóng luồng đang xử lý nhãn hoặc kéo.

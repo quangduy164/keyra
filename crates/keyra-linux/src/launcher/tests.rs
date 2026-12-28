@@ -20,9 +20,9 @@ fn launcher_files_and_focus() {
     {
         let mut c = ui.catalog.borrow_mut();
         c.record(&item, "de an").unwrap();
-        c.windows.push((1, None, format!("{key}.bak - Editor")));
+        c.windows.push((1, None, format!("{key}.bak - Editor"), 42));
         assert_eq!(c.running(&item), None);
-        c.windows.push((2, None, format!("{key} — Editor")));
+        c.windows.push((2, None, format!("{key} — Editor"), 42));
         assert_eq!(c.running(&item), Some(2));
         c.remove(key).unwrap();
     }
@@ -33,5 +33,13 @@ fn launcher_files_and_focus() {
         std::fs::read_to_string(tmp.path().join("usage.tsv")).unwrap(),
         ""
     );
+    for i in 0..85 {
+        ui.catalog.borrow_mut().add(&format!("/fixture/row{i}.txt"));
+    }
+    ui.entry.set_text("row");
+    assert_eq!(ui.rows.borrow().len(), 85);
+    assert_eq!(ui.rendered.get(), 40);
+    assert!(ui.key(Key::Up, ModifierType::empty()));
+    assert_eq!(ui.selected(), 84);
     ui.window.close();
 }

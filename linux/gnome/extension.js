@@ -8,6 +8,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {place} from './layout.js';
 import {Launcher} from './launcher.js';
 import {dragPixels, helpMs} from './core.js';
 import {Selection} from './drag.js';
@@ -56,6 +57,7 @@ export default class Keyra extends Extension {
         menu.addMenuItem(this._hyperItem);
         this._hyperItem.connect('toggled', (_item, state) => this._toggle(state));
         menu.addAction('Tìm ứng dụng và tệp', () => this._launcher.toggle());
+        menu.addAction('Ctrl + Alt + Esc   ·   Khôi phục Caps Lock', () => this._restoreCaps());
         this._hintItem = menu.addAction('Chọn theo nhãn   ·   Caps + F', () => this._start());
         menu.addAction('Thoát Keyra', () => {
             this._toggle(false);
@@ -78,6 +80,7 @@ export default class Keyra extends Extension {
             if (['ready', 'hyper'].includes(name))
                 this._configure();
         });
+        this._bind('emergency', () => this._restoreCaps());
         this._bind('launcher', () => this._launcher.toggle());
         this._bind('toggle', () => this._toggle(!this._hyper));
         this._configure();
@@ -95,7 +98,7 @@ export default class Keyra extends Extension {
                 this._used = true;
                 this._help?.hide();
                 this._wheel.stop();
-                if (this._hyper || ['launcher', 'toggle'].includes(name)) {
+                if (this._hyper || ['launcher', 'toggle', 'emergency'].includes(name)) {
                     this._stop();
                     handler();
                 }
@@ -110,6 +113,11 @@ export default class Keyra extends Extension {
         const time = GLib.get_monotonic_time();
         this._kbd.notify_keyval(time, Clutter.KEY_Caps_Lock, Clutter.KeyState.PRESSED);
         this._kbd.notify_keyval(time, Clutter.KEY_Caps_Lock, Clutter.KeyState.RELEASED);
+    }
+
+    _restoreCaps() {
+        this._settings.set_boolean('hyper', false);
+        this._settings.set_boolean('ready', false);
     }
 
     _toggle(value) {
@@ -208,10 +216,16 @@ export default class Keyra extends Extension {
         });
     }
 
-    async _request(worker, request) {
-        const out = worker.proc.get_stdin_pipe();
-        out.write_all(new TextEncoder().encode(JSON.stringify(request) + '\n'), null);
-        return readReply(worker.input);
+    _request(worker, request) {
+        // One pipe, one outstanding read. A click may follow a refresh probe.
+        if ((request.pid && !request.drag) || request.index !== undefined)
+            worker.cache = null;
+        worker.queue = (worker.queue ?? Promise.resolve()).then(async () => {
+            const out = worker.proc.get_stdin_pipe();
+            out.write_all(new TextEncoder().encode(JSON.stringify(request) + '\n'), null);
+            return readReply(worker.input);
+        });
+        return worker.queue;
     }
 
     async _probe(drag) {
@@ -219,10 +233,13 @@ export default class Keyra extends Extension {
         const args = [...drag.origin, ...rect(drag.window.get_buffer_rect()), ...rect(drag.frame)];
         try {
             drag.worker = this._acquire();
-            const valid = await this._request(drag.worker, {pid: drag.window.get_pid(), drag: args});
+            drag.args = {pid: drag.window.get_pid(), drag: args};
+            const valid = await this._request(drag.worker, drag.args);
             if (this._drag === drag) {
                 drag.ready = valid === true;
-                this._releaseWorker(drag.worker);
+                drag.link = valid === 'link';
+                if (!drag.link)
+                    this._releaseWorker(drag.worker);
             }
         } catch (error) {
             if (this._drag === drag) {
@@ -231,8 +248,53 @@ export default class Keyra extends Extension {
             }
         } finally {
             drag.checked = true;
-            drag.worker = null;
+            if (!drag.link)
+                drag.worker = null;
+            if (this._drag === drag && drag.released)
+                this._finishSwipe(drag);
         }
+    }
+
+    async _selectLink(drag, position) {
+        drag.pending = position;
+        if (drag.busy)
+            return;
+        drag.busy = true;
+        try {
+            while (this._drag === drag && drag.pending && onWindow(drag)) {
+                const select = drag.pending;
+                drag.pending = null;
+                if (!this._pointInWindow(drag.window, ...select))
+                    break;
+                await this._request(drag.worker, {...drag.args, select});
+                drag.last = select;
+                if (drag.pending?.[0] === select[0] && drag.pending?.[1] === select[1])
+                    drag.pending = null;
+            }
+        } catch {
+            if (this._drag === drag)
+                this._endDrag();
+        } finally {
+            drag.busy = false;
+            if (this._drag === drag && drag.released)
+                this._endDrag();
+        }
+    }
+
+    _finishSwipe(drag) {
+        const [x, y, mods] = global.get_pointer();
+        const [px, py] = drag.released;
+        const m = Clutter.ModifierType;
+        if (mods & (m.MOD3_MASK | m.CONTROL_MASK | m.MOD1_MASK | m.SHIFT_MASK |
+            m.MOD4_MASK | m.BUTTON1_MASK | m.BUTTON2_MASK | m.BUTTON3_MASK) ||
+            Math.max(Math.abs(x - px), Math.abs(y - py)) > 2 || !onWindow(drag) ||
+            !this._pointInWindow(drag.window, ...drag.origin) ||
+            !this._pointInWindow(drag.window, px, py))
+            return this._endDrag();
+        if (drag.link)
+            return this._selectLink(drag, drag.released);
+        drag.update(drag.released);
+        this._endDrag();
     }
 
     _endDrag() {
@@ -240,6 +302,8 @@ export default class Keyra extends Extension {
         this._drag = null;
         if (!drag)
             return;
+        if (drag.expiry)
+            GLib.Source.remove(drag.expiry);
         drag.worker?.proc.force_exit();
         drag.finish();
         if (drag.focus && global.stage.get_key_focus() === drag.focus)
@@ -265,13 +329,31 @@ export default class Keyra extends Extension {
             this._cancelPreview();
             if (this._held && !this._used && !this._hyper)
                 this._tapCapsLock();
-            this._endDrag();
+            const drag = this._drag;
+            if (drag && !drag.released) {
+                if (!drag.held && drag.moved([x, y]) && (drag.worker || drag.ready || !drag.checked)) {
+                    drag.released = [x, y];
+                    drag.expiry = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+                        drag.expiry = 0;
+                        if (this._drag === drag)
+                            this._endDrag();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                    if (drag.checked)
+                        this._finishSwipe(drag);
+                    else if (!drag.worker)
+                        this._probe(drag);
+                } else {
+                    this._endDrag();
+                }
+            }
             this._held = 0;
             this._used = false;
             this._help?.hide();
             return;
         }
         if (!this._held) {
+            this._endDrag();
             this._held = now;
             if (!this._used && this._hyper)
                 this._arm(x, y);
@@ -280,14 +362,20 @@ export default class Keyra extends Extension {
             return;
         const drag = this._drag;
         if (drag) {
-            if (!drag.checked && !drag.worker && now - this._held >= 32000)
+            if (!drag.checked && !drag.worker && (drag.moved([x, y]) || now - this._held >= 20000))
                 this._probe(drag);
-            // A stationary hold can prepare one scan. Never share coordinates
-            // between Caps holds or after a change of focused window.
+            // Prepare one scan per stationary hold.
             if (drag.checked && !drag.prepared && !drag.held && !drag.moved([x, y]) &&
                 now - this._held >= 160000) {
                 drag.prepared = true;
                 this._prepareHints(drag.window);
+            }
+            if (drag.link && (drag.last || drag.busy || drag.moved([x, y]))) {
+                this._cancelPreview();
+                this._help?.hide();
+                if (drag.last?.[0] !== x || drag.last?.[1] !== y || drag.busy)
+                    this._selectLink(drag, [x, y]);
+                return;
             }
             if (!drag.held && drag.ready && drag.moved([x, y])) {
                 this._cancelPreview();
@@ -323,6 +411,55 @@ export default class Keyra extends Extension {
             this._showHelp();
     }
 
+    _regions(s, data) {
+        const window = s.window;
+        const buffer = window.get_buffer_rect();
+        const [w, h, , panes, focus] = data;
+        const regions = [];
+        for (const [l, t, r, b] of panes) {
+            const [p] = mapPoints([w, h, [[l + 26, t + 15]]], s.frame, buffer);
+            if (!p || !this._pointInWindow(window, p.x, p.y))
+                continue;
+            const area = {x: p.x - 26 - s.frame.x, y: p.y - 15 - s.frame.y,
+                width: r - l, height: b - t};
+            const active = focus && focus[0] >= l && focus[0] < r && focus[1] >= t && focus[1] < b;
+            regions.push({...p, area, active, pinned: this._wheel.isPinned(window, area)});
+        }
+        const best = regions.findLast(p => p.active) ?? regions.slice().sort((a, b) =>
+            b.area.width * b.area.height - a.area.width * a.area.height)[0];
+        if (best)
+            this._wheel.remember(window, best.area);
+        else
+            this._wheel.defaults.delete(window);
+        return regions;
+    }
+
+    _scroll(up) {
+        this._wheel.start(up, async window => {
+            const worker = this._acquire();
+            const state = {window, frame: window.get_frame_rect()};
+            let timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+                timeout = 0;
+                worker.proc.force_exit();
+                return GLib.SOURCE_REMOVE;
+            });
+            try {
+                const data = await this._request(worker, {pid: window.get_pid(), scroll: true});
+                if (this._wheel && data && onWindow(state))
+                    this._regions(state, data);
+                if (this._wheel)
+                    this._releaseWorker(worker);
+                else
+                    worker.proc.force_exit();
+            } catch {
+                worker.proc.force_exit();
+            } finally {
+                if (timeout)
+                    GLib.Source.remove(timeout);
+            }
+        });
+    }
+
     _configure() {
         this._stop();
         this._wheel.stop();
@@ -349,13 +486,14 @@ export default class Keyra extends Extension {
         }
         if (this._hyper) {
             this._bind('hints', () => this._start());
-            this._bind('up', () => this._wheel.start(true));
-            this._bind('down', () => this._wheel.start(false));
+            this._bind('up', () => this._scroll(true));
+            this._bind('down', () => this._scroll(false));
             this._bind('cancel', () => this._stop());
         }
         if (!mapped)
             return;
-        this._watchCaps(32);
+        this._idle = global.backend?.get_core_idle_monitor?.();
+        this._watchCaps(24);
     }
 
     _watchCaps(interval) {
@@ -367,7 +505,15 @@ export default class Keyra extends Extension {
                 this._endDrag();
                 console.error(error);
             }
-            const next = this._held ? 12 : 32;
+            if (!this._held && this._idle && this._idle.get_idletime() > 3000) {
+                this._poll = 0;
+                this._wake = this._idle.add_user_active_watch(() => {
+                    this._wake = 0;
+                    this._watchCaps(1);
+                });
+                return GLib.SOURCE_REMOVE;
+            }
+            const next = this._held ? 12 : 24;
             if (interval === next)
                 return GLib.SOURCE_CONTINUE;
             this._watchCaps(next);
@@ -393,6 +539,9 @@ export default class Keyra extends Extension {
 
     _clearHelp() {
         this._cancelPreview();
+        if (this._wake)
+            this._idle.remove_watch(this._wake);
+        this._wake = 0;
         if (this._poll)
             GLib.Source.remove(this._poll);
         this._poll = 0;
@@ -452,15 +601,18 @@ export default class Keyra extends Extension {
         });
     }
 
-    async _start() {
+    async _start(refresh = false) {
         this._endDrag();
         this._stop();
         const window = global.display.focus_window;
         if (!window || window.get_pid() <= 0)
             return;
-        const s = {window, frame: window.get_frame_rect(), prefix: ''};
+        const s = {window, frame: window.get_frame_rect(), prefix: '', cursor: 0,
+            started: GLib.get_monotonic_time(), early: [], refresh};
         this._session = s;
         try {
+            if (!this._capture(s))
+                return this._stop();
             const preview = this._preview;
             const reuse = preview && onWindow(preview) &&
                 GLib.get_monotonic_time() - preview.started < 750000;
@@ -476,9 +628,17 @@ export default class Keyra extends Extension {
                 this._stop('Quá thời gian tìm nút.');
                 return GLib.SOURCE_REMOVE;
             });
-            const data = reuse
+            const cache = s.worker.cache;
+            const cached = !reuse && !refresh && cache && onWindow(cache) &&
+                s.started - cache.started < 1200000 &&
+                await this._request(s.worker, {check: 0}) === false;
+            if (this._session !== s)
+                return;
+            const data = cached ? cache.data : reuse
                 ? await preview.result
                 : await this._request(s.worker, {pid: window.get_pid()});
+            if (data && !cached)
+                s.worker.cache = {data, window, frame: s.frame, started: s.started};
             s.reusable = data !== null;
             if (this._session !== s)
                 return;
@@ -488,21 +648,7 @@ export default class Keyra extends Extension {
             const points = data ? mapPoints(data, s.frame, buffer)
                 .filter(p => this._pointInWindow(window, p.x, p.y)) : [];
             if (data) {
-                const [w, h, , panes, focus] = data;
-                const regions = [];
-                for (const [l, t, r, b] of panes) {
-                    const [p] = mapPoints([w, h, [[l + 26, t + 15]]], s.frame, buffer);
-                    if (!p || !this._pointInWindow(window, p.x, p.y))
-                        continue;
-                    const area = {x: p.x - 26 - s.frame.x, y: p.y - 15 - s.frame.y,
-                        width: r - l, height: b - t};
-                    const active = focus && focus[0] >= l && focus[0] < r && focus[1] >= t && focus[1] < b;
-                    regions.push({...p, area, active, pinned: this._wheel.isPinned(window, area)});
-                }
-                const best = regions.findLast(p => p.active) ?? regions.slice().sort((a, b) =>
-                    b.area.width * b.area.height - a.area.width * a.area.height)[0];
-                if (best)
-                    this._wheel.defaults.set(window, best.area);
+                const regions = this._regions(s, data);
                 points.unshift(...regions);
                 points.length = Math.min(points.length, 400);
             }
@@ -524,10 +670,8 @@ export default class Keyra extends Extension {
     }
 
     _show(s, points) {
-        s.layer = new St.Widget({reactive: true, can_focus: true,
-            width: global.stage.width, height: global.stage.height,
-            layout_manager: new Clutter.FixedLayout()});
-        Main.uiGroup.add_child(s.layer);
+        s.layer.reactive = true;
+        const used = [];
         const codes = labels(points.length);
         s.items = points.map((point, i) => {
             const suffix = point.area ? (point.pinned ? ' ✓' : ' ↕') : '';
@@ -537,9 +681,52 @@ export default class Keyra extends Extension {
             if (point.area)
                 badge.style += 'background-color:#6942ce; color:white;';
             s.layer.add_child(badge);
-            badge.set_position(Math.max(0, point.x - 12), Math.max(0, point.y - 11));
+            const [, width] = badge.get_preferred_width(-1);
+            const [, height] = badge.get_preferred_height(width);
+            badge.set_position(...place(used, point, s.frame, width + 2, height + 2));
             return {...point, badge, suffix, code: codes[i]};
         });
+        const early = s.early;
+        s.early = null;
+        if (GLib.get_monotonic_time() - s.started < 500000) {
+            for (const key of early) {
+                if (this._session !== s || !s.layer)
+                    break;
+                this._key(s, key);
+            }
+        }
+        if (s.layer)
+            this._monitor(s);
+    }
+
+    _monitor(s) {
+        this._after(s, 350, async () => {
+            if (!onWindow(s))
+                return this._stop();
+            try {
+                s.reusable = false;
+                const changed = await this._request(s.worker, {check: s.cursor});
+                if (this._session !== s || !s.layer)
+                    return;
+                s.reusable = true;
+                if (changed) {
+                    s.worker.cache = null;
+                    return this._start(true);
+                }
+                s.cursor += 8;
+                this._monitor(s);
+            } catch {
+                if (this._session === s)
+                    this._stop();
+            }
+        });
+    }
+
+    _capture(s) {
+        s.layer = new St.Widget({reactive: false, can_focus: true,
+            width: global.stage.width, height: global.stage.height,
+            layout_manager: new Clutter.FixedLayout()});
+        Main.uiGroup.add_child(s.layer);
         s.layer.connect('button-press-event', () => {
             this._stop();
             return Clutter.EVENT_STOP;
@@ -551,12 +738,26 @@ export default class Keyra extends Extension {
         });
         s.grab = Main.pushModal(s.layer);
         if (s.grab.get_seat_state() !== Clutter.GrabState.ALL)
-            this._stop();
+            return false;
+        return true;
     }
 
     _key(s, key) {
-        if (key === Clutter.KEY_Escape)
+        if (key === Clutter.KEY_Escape) {
+            const m = Clutter.ModifierType;
+            const both = m.CONTROL_MASK | m.MOD1_MASK;
+            if ((global.get_pointer()[2] & both) === both)
+                this._restoreCaps();
             return this._stop();
+        }
+        if (s.early) {
+            if (key === Clutter.KEY_BackSpace)
+                s.early.length = 0;
+            else if (!s.refresh && s.early.length < 3 &&
+                (key >= 65 && key <= 90 || key >= 97 && key <= 122))
+                s.early.push(key);
+            return;
+        }
         if (key === Clutter.KEY_BackSpace)
             s.prefix = '';
         else if (key >= 65 && key <= 90 || key >= 97 && key <= 122)
@@ -569,6 +770,8 @@ export default class Keyra extends Extension {
                 this._wheel.pin(s.window, match.area);
                 return this._stop();
             }
+            if (s.timer)
+                GLib.Source.remove(s.timer);
             this._release(s);
             this._after(s, 40, () => this._move(s, match, 0));
             return;

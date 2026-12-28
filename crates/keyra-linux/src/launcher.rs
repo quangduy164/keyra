@@ -25,6 +25,8 @@ struct Ui {
     status: gtk::Label,
     manage: Cell<bool>,
     catalog: RefCell<Catalog>,
+    rendered: Cell<usize>,
+    lookup: RefCell<Option<gio::Subprocess>>,
     rows: RefCell<Vec<Item>>,
 }
 
@@ -83,12 +85,21 @@ impl Ui {
             status,
             manage: Cell::new(false),
             catalog: RefCell::new(catalog),
+            rendered: Cell::new(0),
+            lookup: RefCell::default(),
             rows: RefCell::default(),
         });
         ui.entry.connect_changed(glib::clone!(
             #[weak]
             ui,
-            move |_| ui.refresh(false)
+            move |_| {
+                if let Some(proc) = ui.lookup.take() {
+                    proc.force_exit()
+                }
+                if ui.window.is_visible() {
+                    ui.refresh(false)
+                }
+            }
         ));
         ui.toggle.connect_clicked(glib::clone!(
             #[weak]
@@ -115,7 +126,15 @@ impl Ui {
             move |_, key, _, mods| ui.key(key, mods).into()
         ));
         ui.window.add_controller(keys);
-        ui.refresh(false);
+        ui.scroll.vadjustment().connect_value_changed(glib::clone!(
+            #[weak]
+            ui,
+            move |adj| {
+                if adj.value() > 0. && adj.value() + adj.page_size() + 80. >= adj.upper() {
+                    ui.more(ui.rendered.get() + 40);
+                }
+            }
+        ));
         ui
     }
 
@@ -132,14 +151,38 @@ impl Ui {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child)
         }
-        let manage = self.manage.get();
+        let rows = self
+            .catalog
+            .borrow()
+            .search(&self.entry.text(), self.manage.get());
+        let selected = old
+            .and_then(|o| rows.iter().position(|i| i.target == o.target))
+            .unwrap_or(0);
+        self.status.set_text(if rows.is_empty() {
+            "Không có mục phù hợp"
+        } else {
+            "↑ ↓  Chọn     Enter  Mở     Ctrl + Enter  Mở mới     Esc  Đóng"
+        });
+        self.rows.replace(rows);
+        self.rendered.set(0);
+        self.more(40.max(selected + 1));
+        self.list
+            .select_row(self.list.row_at_index(selected as i32).as_ref());
+        if !keep {
+            self.scroll.vadjustment().set_value(0.)
+        }
+    }
+    fn more(self: &Rc<Self>, limit: usize) {
+        let rows = self.rows.borrow();
         let catalog = self.catalog.borrow();
-        let rows = catalog.search(&self.entry.text(), manage);
-        let mut selected = 0;
-        for (i, item) in rows.iter().enumerate() {
-            if old.as_ref().is_some_and(|o| o.target == item.target) {
-                selected = i as i32
-            }
+        let manage = self.manage.get();
+        let start = self.rendered.get();
+        let end = limit.min(rows.len());
+        if start >= end {
+            return;
+        }
+        self.rendered.set(end);
+        for item in &rows[start..end] {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             let key = &item.target;
             let icon = if let Some(app) = catalog.apps.get(key) {
@@ -182,17 +225,6 @@ impl Ui {
             }
             self.list.append(&line);
         }
-        self.status.set_text(if rows.is_empty() {
-            "Không có mục phù hợp"
-        } else {
-            "↑ ↓  Chọn     Enter  Mở     Ctrl + Enter  Mở mới     Esc  Đóng"
-        });
-        self.rows.replace(rows);
-        self.list
-            .select_row(self.list.row_at_index(selected).as_ref());
-        if !keep {
-            self.scroll.vadjustment().set_value(0.)
-        }
     }
 }
 mod actions;
@@ -205,7 +237,25 @@ pub fn run(shell: bool) -> Result {
     ui.window.connect_close_request(glib::clone!(
         #[strong]
         event_loop,
-        move |_| {
+        #[weak]
+        ui,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |window| {
+            if let Some(proc) = ui.lookup.take() {
+                proc.force_exit();
+            }
+            if shell {
+                window.set_visible(false);
+                ui.catalog.borrow_mut().windows.clear();
+                if ui.manage.get() {
+                    ui.switch()
+                } else {
+                    ui.entry.set_text("")
+                }
+                println!("{}", serde_json::json!({"hidden":true}));
+                return glib::Propagation::Stop;
+            }
             event_loop.quit();
             glib::Propagation::Proceed
         }
@@ -214,21 +264,30 @@ pub fn run(shell: bool) -> Result {
         let stream = gio::UnixInputStream::take_fd(std::io::stdin().as_fd().try_clone_to_owned()?);
         let input = gio::DataInputStream::new(&stream);
         let owner = ui.clone();
+        let exit = event_loop.clone();
         glib::spawn_future_local(async move {
             while let Ok(Some(line)) = input.read_line_future(glib::Priority::DEFAULT).await {
-                let Ok(windows) = serde_json::from_slice::<Vec<Window>>(&line) else {
+                let Ok((show, windows)) = serde_json::from_slice::<(bool, Vec<Window>)>(&line)
+                else {
                     break;
                 };
-                if owner.catalog.borrow().windows != windows {
+                if show {
+                    owner.catalog.borrow_mut().windows = windows;
+                    owner.refresh(false);
+                    owner.window.present();
+                    owner.entry.grab_focus();
+                } else if owner.window.is_visible() && owner.catalog.borrow().windows != windows {
                     owner.catalog.borrow_mut().windows = windows;
                     owner.refresh(true);
                 }
             }
-            owner.window.close();
+            exit.quit();
         });
+    } else {
+        ui.refresh(false);
+        ui.window.present();
+        ui.entry.grab_focus();
     }
-    ui.window.present();
-    ui.entry.grab_focus();
     event_loop.run();
     Ok(())
 }

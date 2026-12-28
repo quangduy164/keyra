@@ -140,6 +140,7 @@ fn bench_selection_queue() {
         lane.send(Job::SelectText {
             window,
             origin,
+            gesture: Default::default(),
             positions,
         })
         .unwrap();

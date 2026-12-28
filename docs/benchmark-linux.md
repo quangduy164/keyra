@@ -1,6 +1,10 @@
 # Đo trên Ubuntu
 
-Trước khi đo, chạy [bài GTK và AT-SPI](../linux/README.md). Lần kiểm tra sau khi tách module: 5/5 test qua trên Ubuntu 22.04 WSL, Xvfb 1024×768, Cairo, GLX tắt. Đây là kiểm thử chức năng, chưa đo độ trễ GNOME 46.
+## Preview 7 · quét GTK qua AT-SPI
+
+Trên Ubuntu 22.04 WSL, Xvfb 1024×768, Cairo, GLX tắt, release opt-level=2, LTO tắt: **trung vị 11,22 ms, P95 12,87 ms**, 21 lượt liên tục trên cùng worker sau các phép dò chữ. Cửa sổ GTK 420×240 có nút, ô nhập chữ và ô mật khẩu. Đo từ trước khi ghi yêu cầu đến sau khi giải mã JSON trả về, gồm IPC và AT-SPI. P95 là mẫu thứ 20 sau sắp xếp. Không gồm khởi động tiến trình, vẽ nhãn, nhấp hay độ trễ phím trên GNOME.
+
+Để đo lại, dùng môi trường [kiểm thử GTK](../linux/README.md), đặt `CARGO_PROFILE_RELEASE_OPT_LEVEL=2` và `CARGO_PROFILE_RELEASE_LTO=false`, thay lệnh Cargo bằng `cargo test --release --locked -p keyra-linux --test scan -- --include-ignored --nocapture`. Không dùng kết quả này để suy ra tốc độ trên Chromium hoặc so với Windows.
 
 ## Đo trực tiếp trên GNOME 46 Wayland
 

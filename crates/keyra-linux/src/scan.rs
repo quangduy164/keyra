@@ -104,7 +104,7 @@ fn matches_hit(frame: &Node, target: &Node, p: Point) -> bool {
     }
     false
 }
-fn text_at(frame: &Node, args: [i32; 10]) -> Option<bool> {
+fn text_at(frame: &Node, args: [i32; 10], end: Option<Point>) -> Option<Value> {
     let [_, _, w, h] = frame.rect()?;
     let bounds = args[2..]
         .as_chunks::<4>()
@@ -119,18 +119,35 @@ fn text_at(frame: &Node, args: [i32; 10]) -> Option<bool> {
         return None;
     }
     let mut node = hit(frame, p)?;
-    let mut candidate = false;
+    let mut candidate = None;
+    let mut link = false;
     for _ in 0..32 {
         if node == *frame {
-            return Some(candidate);
+            let text: Node = candidate?;
+            if link {
+                let Some([x, y]) = end else {
+                    return Some(json!("link"));
+                };
+                let q = [x.checked_sub(bounds[0])?, y.checked_sub(bounds[1])?];
+                if hit(frame, q)? != hit(frame, p)? {
+                    return None;
+                }
+                return Some(json!(text.select_range(p, q)));
+            }
+            return Some(json!(end.is_none()));
         }
         let role = node.role();
-        if matches!(role, ATSPI_ROLE_PASSWORD_TEXT | ATSPI_ROLE_TERMINAL)
-            || (action(role) && !matches!(role, ATSPI_ROLE_ENTRY | ATSPI_ROLE_LIST_ITEM))
+        link |= role == ATSPI_ROLE_LINK;
+        if role == ATSPI_ROLE_PASSWORD_TEXT
+            || (action(role)
+                && !matches!(
+                    role,
+                    ATSPI_ROLE_ENTRY | ATSPI_ROLE_LIST_ITEM | ATSPI_ROLE_LINK
+                ))
         {
             return None;
         }
-        if !candidate {
+        if candidate.is_none() {
             let s = node.states()?;
             let selectable = s.has(ATSPI_STATE_SELECTABLE_TEXT);
             if s.has(ATSPI_STATE_VISIBLE)
@@ -138,13 +155,17 @@ fn text_at(frame: &Node, args: [i32; 10]) -> Option<bool> {
                     || matches!(
                         role,
                         ATSPI_ROLE_TEXT
+                            | ATSPI_ROLE_TERMINAL
+                            | ATSPI_ROLE_LINK
                             | ATSPI_ROLE_ENTRY
                             | ATSPI_ROLE_PARAGRAPH
                             | ATSPI_ROLE_STATIC
                             | ATSPI_ROLE_HEADING
                     ))
+                && (role == ATSPI_ROLE_TERMINAL
+                    || node.text(p, selectable || s.has(ATSPI_STATE_EDITABLE)))
             {
-                candidate = node.text(p, selectable || s.has(ATSPI_STATE_EDITABLE));
+                candidate = Some(node.clone());
             }
         }
         node = node.parent()?;
@@ -170,15 +191,28 @@ impl Scan {
             && t.node.rect() == Some(t.rect)
             && matches_hit(&self.frame, &t.node, t.point)
     }
-    fn collect(frame: Node) -> Option<(Self, Value)> {
+    fn changed(&self, cursor: usize) -> bool {
+        let n = self.targets.len();
+        (0..n.min(8)).any(|i| {
+            let t = &self.targets[(cursor.wrapping_add(i)) % n];
+            t.node.clear();
+            t.node.rect() != Some(t.rect) || !t.node.states().as_ref().is_some_and(enabled)
+        })
+    }
+    fn collect(frame: Node, scroll: bool) -> Option<(Self, Value)> {
         let [_, _, width, height] = frame.rect()?;
         let mut found = BTreeMap::new();
         let mut panes: Vec<Rect> = vec![];
         let mut stack = vec![frame.clone()];
         let mut focus = None;
         let start = Instant::now();
+        let limit = if scroll {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(3)
+        };
         for _ in 0..6000 {
-            if found.len() >= 400 || start.elapsed() > Duration::from_secs(3) {
+            if found.len() >= 400 || start.elapsed() > limit {
                 break;
             }
             let Some(node) = stack.pop() else { break };
@@ -215,7 +249,14 @@ impl Scan {
                     panes.push(rect)
                 }
             }
-            if (action(role) || role == ATSPI_ROLE_TEXT)
+            if scroll
+                && node.states().is_some_and(|s| s.has(ATSPI_STATE_FOCUSED))
+                && let Some([x, y, w, h]) = node.rect()
+            {
+                focus = Some([x.saturating_add(w / 2), y.saturating_add(h / 2)]);
+            }
+            if !scroll
+                && (action(role) || role == ATSPI_ROLE_TEXT)
                 && let Some(s) = node.states()
                 && enabled(&s)
                 && (role != ATSPI_ROLE_TEXT || s.has(ATSPI_STATE_EDITABLE))
@@ -241,7 +282,7 @@ impl Scan {
                     }
                 }
             }
-            stack.extend(node.children().rev());
+            stack.extend(node.children().rev().take(if scroll { 64 } else { 3000 }));
         }
         let targets: Vec<_> = found.into_values().collect();
         let points: Vec<_> = targets.iter().map(|t| t.point).collect();
@@ -252,15 +293,73 @@ impl Scan {
     }
 }
 
+// Match only one exact path and one identifiable window. Never activate a
+// similarly named tab or invoke arbitrary button actions.
+fn find_tab(path: &str, windows: Vec<crate::catalog::Window>) -> Option<u64> {
+    if !std::path::Path::new(path).is_absolute() {
+        return None;
+    }
+    let start = Instant::now();
+    let mut found = None;
+    for app in Node::desktop()?.children() {
+        let pid = i64::from(app.pid());
+        let candidates: Vec<_> = windows.iter().filter(|w| w.3 == pid && pid > 0).collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        for frame in app.children() {
+            let mut matching = candidates
+                .iter()
+                .filter(|w| !w.2.is_empty() && frame.named(&w.2, false));
+            let Some(w) = matching.next() else { continue };
+            if matching.next().is_some() {
+                continue;
+            }
+            let mut stack = vec![frame.clone()];
+            while let Some(node) = stack.pop() {
+                if start.elapsed() > Duration::from_millis(240) {
+                    return None;
+                }
+                match node.role() {
+                    ATSPI_ROLE_PAGE_TAB if node.named(path, false) || node.named(path, true) => {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some((w.0, node));
+                    }
+                    ATSPI_ROLE_DOCUMENT_WEB | ATSPI_ROLE_DOCUMENT_TEXT | ATSPI_ROLE_TERMINAL => {
+                        continue;
+                    }
+                    _ => stack.extend(node.children().take(128)),
+                }
+            }
+        }
+    }
+    let (id, node) = found?;
+    node.clear();
+    ((node.named(path, false) || node.named(path, true)) && node.select_tab()).then_some(id)
+}
+
 fn handle(last: &mut Option<Scan>, request: Value) -> Option<Value> {
+    if let Some(path) = request["tab"].as_str() {
+        return find_tab(
+            path,
+            serde_json::from_value(request["windows"].clone()).ok()?,
+        )
+        .map(Value::from);
+    }
+    if let Some(cursor) = request["check"].as_u64() {
+        return Some(json!(last.as_ref()?.changed(cursor as usize)));
+    }
     if let Some(pid) = request.get("pid") {
-        *last = None;
         let frame = window(pid.as_u64()?.try_into().ok()?)?;
         if let Some(args) = request.get("drag") {
             let coords = serde_json::from_value(args.clone()).ok()?;
-            return Some(json!(text_at(&frame, coords).unwrap_or(false)));
+            let end = serde_json::from_value(request["select"].clone()).ok()?;
+            return Some(text_at(&frame, coords, end).unwrap_or(json!(false)));
         }
-        let (scan, data) = Scan::collect(frame)?;
+        *last = None;
+        let (scan, data) = Scan::collect(frame, request["scroll"] == true)?;
         *last = Some(scan);
         Some(data)
     } else {
@@ -274,15 +373,24 @@ fn handle(last: &mut Option<Scan>, request: Value) -> Option<Value> {
 pub fn run() -> crate::Result {
     native::init();
     let ctx = glib::MainContext::default();
+    let debug = std::env::var("KEYRA_LOG").as_deref() == Ok("debug");
     let mut last = None;
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         while ctx.pending() {
             ctx.iteration(false);
         }
+        let start = Instant::now();
         let result = serde_json::from_str(&line?)
             .ok()
             .and_then(|r| handle(&mut last, r));
+        if debug {
+            eprintln!(
+                "keyra worker: {} us, targets={}",
+                start.elapsed().as_micros(),
+                last.as_ref().map_or(0, |s| s.targets.len())
+            );
+        }
         writeln!(out, "{}", result.unwrap_or(Value::Null))?;
         out.flush()?;
     }

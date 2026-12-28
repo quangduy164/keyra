@@ -140,7 +140,16 @@ impl Config {
                     Settings::sync();
                     extension(cmd)?;
                 }
-                "info" => return extension(cmd),
+                "info" => {
+                    println!(
+                        "Keyra Preview 7 | Wayland: {} | XKB: {} | Hyper: {} | Super+Space: {}",
+                        std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland"),
+                        self.sources.strv(OPTIONS).iter().any(|s| s == "keyra:caps"),
+                        self.local.boolean("ready") && self.local.boolean("hyper"),
+                        self.local.strv("keyra-launcher").iter().any(|s| s == SPACE)
+                    );
+                    return extension(cmd);
+                }
                 _ => return Err("Unknown Keyra command".into()),
             }
             Ok(())

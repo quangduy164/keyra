@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub type Window = (u64, Option<String>, String);
+pub type Window = (u64, Option<String>, String, i64);
 
 pub struct Catalog {
     root: PathBuf,
@@ -91,16 +91,12 @@ impl Catalog {
         }
     }
     pub fn search(&self, query: &str, manage: bool) -> Vec<Item> {
-        let mut rows = rank(
+        rank(
             if manage { &[] } else { &self.index },
             &self.files,
             query,
             &self.usage,
-        );
-        if !manage {
-            rows.truncate(60)
-        }
-        rows
+        )
     }
     fn save(&self, name: &str, data: &str) -> Result {
         use std::os::unix::fs::DirBuilderExt;
@@ -137,7 +133,7 @@ impl Catalog {
             return self
                 .windows
                 .iter()
-                .find(|(_, app, _)| app.as_ref() == Some(&item.target))
+                .find(|(_, app, _, _)| app.as_ref() == Some(&item.target))
                 .map(|w| w.0);
         }
         let matches = |title: &str, name: &str| {

@@ -1,5 +1,35 @@
 # Keyra Windows: đo phản hồi và kiểm tra lớp che
 
+## Đo tài nguyên và độ trễ sau khi sửa Caps
+
+Chạy tại thư mục dự án với đúng một Keyra đang hoạt động. Mặc định [benchmark.ps1](../scripts/benchmark.ps1) chỉ lấy mẫu tiến trình đang chạy. Các tùy chọn khác dùng binary test release từ **mã nguồn hiện tại**, chạy lần lượt sau khi đo RAM. Dùng `-SkipIdle` nếu chỉ cần các bài thử trong binary test.
+
+```powershell
+.\scripts\benchmark.ps1 -Seconds 15
+.\scripts\benchmark.ps1 -Rank -Launcher
+.\scripts\benchmark.ps1 -SkipIdle -CheckGestures
+.\scripts\benchmark.ps1 -Window $hwnd -Paint -Scroll
+```
+
+- Để so hai bản, khởi động lại từng bản, chờ khoảng 10 giây, không mở launcher, không thao tác trong 15 giây lấy mẫu. Ghi hash, không build hoặc benchmark khác cùng lúc. CPU tính trên một lõi; working set là bộ nhớ cư trú bao gồm trang dùng chung, private bytes là bộ nhớ cam kết riêng. Hai số này không cộng được.
+- `-CheckGestures` mở cửa sổ một nút, di chuyển nút 170 px, sau đó thử kéo giữa từ trong ô EDIT tạm. `-Launcher` hiện và ẩn launcher thử. Chạy từ PowerShell đang có tiêu điểm và không thao tác trong khi đo. Nếu báo lỗi focus, bỏ lượt đó. Có thể chạy riêng `cargo test --release --locked -p keyra-windows verify_hint_refresh -- --ignored` và `cargo test --release --locked -p keyra-windows native_caps_swipe -- --ignored`. Chạy lại với Windows Scale 100%, 125%, 150% để so sánh; test không tự đổi cài đặt.
+- `$hwnd` là handle thập phân của cửa sổ đang ở phía trước. Chọn cửa sổ có nội dung cuộn khi dùng `-Scroll`. `-Paint` vẽ nhãn thật, không click. Đo trên cùng nội dung và số nhãn. Không dùng một lượt dữ liệu đang thay đổi để kết luận cache chính xác.
+
+### Số đo cục bộ Windows x64
+
+| Sau khởi động, cùng quy trình, 15 mẫu | Trước (9a9ab0a) | Sau |
+| --- | ---: | ---: |
+| Working set TB (MiB) | 21,25 | 21,15 |
+| Private bytes TB (MiB) | 4,59 | 4,46 |
+| Luồng / handle cuối lượt | 13 / 323 | 10 / 321 |
+| CPU tích lũy trong 15,19 giây (ms) | 0 | 0 |
+
+Hai lần lấy mẫu không ghi nhận thêm thời gian CPU ở độ phân giải của bộ đếm Windows. Mức chênh RAM nhỏ, chưa kết luận tiết kiệm đáng kể. Không so với tiến trình đã mở launcher hoặc quét nhãn nhiều lần.
+
+- Xếp hạng với 189 ứng dụng và 1.000 tệp mẫu, 101 mẫu × 10 lượt: `vs` 94,99 / 131,24 µs, `report` 107,82 / 166,62 µs (trung vị / P95). Không bao gồm vẽ hay mở kết quả.
+- Launcher, danh mục đã nạp: lần đầu từ lúc gửi WM_HOTKEY mô phỏng tới focus 21,61 ms, từ lúc gọi toggle tới vẽ xong 188,63 ms. Sau 3 lượt làm nóng, 31 mẫu trung vị / P95: focus 10,29 / 18,01 ms, mở và vẽ 13,50 / 20,16 ms, nhập ký tự c và vẽ 2,65 / 3,28 ms. Không tính bàn phím vật lý, hook hoặc compositor. Lần vẽ đầu vẫn chậm.
+- ChatGPT, 103 nhãn gồm 2 vùng cuộn, 20 mẫu: F tới vẽ xong 108,16 / 115,30 ms khi bấm ngay; 12,57 / 14,51 ms khi đã quét trước 100 ms. Bài này không mô phỏng nhận dạng kiểu con trỏ ở thời điểm giữ Caps. Dò vùng cuộn 31 mẫu: 3,96 / 8,96 ms, không tính thời gian hiển thị nội dung sau khi cuộn.
+
 ## Kiểm tra sau khi chia module
 
 Hai binary release, tracing tắt. Chạy `cargo test --release --locked -p keyra-windows --lib bench_launcher_rank -- --ignored --nocapture --test-threads=1` trước và sau, lưu binary thử nghiệm để chạy lần lượt A/B/B/A. Cùng 189 ứng dụng, mỗi truy vấn 101 mẫu × 10 lần. Số kết quả giống nhau cho cả 8 truy vấn ở cả hai kích thước danh sách. Dưới đây là trung vị / P95 (µs mỗi lần xếp hạng) của ba trường hợp:
