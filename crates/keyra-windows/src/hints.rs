@@ -256,12 +256,12 @@ fn badge_offsets(rect: Option<windows::Win32::Foundation::RECT>) -> [(i32, i32);
     [(0, 0), (0, 23), (0, -23), (47, 0), (-47, 0)]
 }
 
-// Wait for layout events to settle before scanning again. Keep one
-// deadline across retries so animations cannot monopolize the keyboard.
+// Coalesce bursts but allow progress even during a continuous animation.
 #[derive(Default)]
 struct Layout {
     revision: usize,
     retry_at: Option<Instant>,
+    latest: Option<Instant>,
 }
 impl Layout {
     fn changed(&mut self, revision: usize, now: Instant) -> bool {
@@ -269,12 +269,67 @@ impl Layout {
             return false;
         }
         self.revision = revision;
-        self.retry_at = Some(now + Duration::from_millis(80));
+        let limit = *self.latest.get_or_insert(now + Duration::from_millis(320));
+        self.retry_at = Some((now + Duration::from_millis(80)).min(limit));
         true
     }
     fn stale(&self) -> bool {
         self.retry_at.is_some() || self.revision != REVISION.load(Ordering::Relaxed)
     }
+}
+
+type Badge = (i32, i32, String, Option<Area>);
+
+// Keep a prefix-free pool at the session high-water mark. Growing the pool
+// may split a single key; preserve every surviving code before filling gaps.
+fn reconcile(
+    old: &[automation::HintPoint],
+    badges: &[Badge],
+    points: &[automation::HintPoint],
+    capacity: usize,
+    prefix: &mut String,
+) -> Vec<String> {
+    let mut pool = labels(capacity);
+    let mut codes = vec![String::new(); points.len()];
+    let mut retained = 0;
+    for (i, p) in points.iter().enumerate() {
+        let Some(j) = old.iter().position(|o| match (p.area, o.area) {
+            (Some(a), Some(b)) => a.matches(b),
+            (None, None) => p.id.is_some() && p.id == o.id,
+            _ => false,
+        }) else {
+            continue;
+        };
+        let code = &badges[j].2;
+        if let Some(k) = pool.iter().position(|c| c == code) {
+            codes[i] = pool.remove(k);
+            if code.starts_with(prefix.as_str()) {
+                retained += 1
+            }
+        }
+    }
+    let mut free = pool.into_iter();
+    for code in &mut codes {
+        if code.is_empty() {
+            *code = free.next().unwrap();
+        }
+    }
+    if !prefix.is_empty()
+        && (retained == 0
+            || retained
+                != codes
+                    .iter()
+                    .filter(|c| c.starts_with(prefix.as_str()))
+                    .count()
+            || retained
+                != badges
+                    .iter()
+                    .filter(|b| b.2.starts_with(prefix.as_str()))
+                    .count())
+    {
+        prefix.clear();
+    }
+    codes
 }
 
 pub struct Hints {
@@ -285,7 +340,11 @@ pub struct Hints {
     overlay: Overlay,
     results: Receiver<Vec<automation::HintPoint>>,
     select: Sender<usize>,
-    badges: Vec<(i32, i32, String, Option<Area>)>,
+    badges: Vec<Badge>,
+    points: Vec<automation::HintPoint>,
+    capacity: usize,
+    scanning: bool,
+    next_scan: Instant,
     pinned: Option<Area>,
     prefix: String,
     pending: Pending,
@@ -314,7 +373,7 @@ impl Hints {
         Some(Self {
             layout: Layout {
                 revision: REVISION.load(Ordering::Relaxed),
-                retry_at: None,
+                ..Layout::default()
             },
             owner,
             target,
@@ -323,6 +382,10 @@ impl Hints {
             results,
             select,
             badges: vec![],
+            points: vec![],
+            capacity: 0,
+            scanning: true,
+            next_scan: Instant::now(),
             pinned: router.pin(target as usize),
             prefix: String::new(),
             pending: Pending::default(),
@@ -357,20 +420,13 @@ impl Hints {
         if self.empty {
             return now < self.deadline;
         }
-        if self.layout.changed(REVISION.load(Ordering::Relaxed), now) {
-            if !self.badges.is_empty() {
-                self.deadline = now + Duration::from_secs(4);
-            }
-            self.overlay.hide();
-            self.badges.clear();
-            self.prefix.clear();
-            self.pending = Pending::default();
-        }
-        if let Some(at) = self.layout.retry_at {
-            if now >= self.deadline {
-                return false;
-            }
-            if now < at {
+        self.layout.changed(REVISION.load(Ordering::Relaxed), now);
+        if !self.scanning {
+            if !self
+                .layout
+                .retry_at
+                .is_some_and(|at| now >= at && now >= self.next_scan)
+            {
                 return true;
             }
             // Drop the old selection channel before queueing its replacement.
@@ -386,12 +442,11 @@ impl Hints {
             );
             self.layout = Layout {
                 revision: REVISION.load(Ordering::Relaxed),
-                retry_at: None,
+                ..Layout::default()
             };
-            self.show_loading_at = Some(now + Duration::from_millis(90));
-            return true;
-        }
-        if !self.badges.is_empty() {
+            self.scanning = true;
+            self.deadline = now + Duration::from_secs(4);
+            self.show_loading_at = None;
             return true;
         }
         let mut message = "Không có nhãn";
@@ -424,6 +479,8 @@ impl Hints {
                 vec![]
             }
         };
+        self.scanning = false;
+        self.next_scan = now + Duration::from_millis(250);
         let s = self.overlay.screen();
         if points.is_empty() {
             self.empty = true;
@@ -435,14 +492,29 @@ impl Hints {
                 BadgeKind::Message,
             )]);
         } else {
-            let codes = labels(points.len());
-            for (hint, code) in points.into_iter().zip(codes) {
+            self.capacity = self.capacity.max(points.len());
+            let first = self.points.is_empty();
+            let codes = reconcile(
+                &self.points,
+                &self.badges,
+                &points,
+                self.capacity,
+                &mut self.prefix,
+            );
+            let old = std::mem::take(&mut self.badges);
+            for (hint, code) in points.iter().zip(codes) {
                 let (x, y) = hint.point;
                 let area = hint.area;
                 let x = (x - s.x).clamp(24, s.width - 24);
                 let y = (y - s.y).clamp(12, s.height - 12);
-                let (x, y) = badge_offsets(hint.rect)
+                let preferred = old
+                    .iter()
+                    .find(|b| b.2 == code)
+                    .filter(|b| b.0.abs_diff(x) <= 2 && b.1.abs_diff(y) <= 2)
+                    .map(|b| (b.0 - x, b.1 - y));
+                let (x, y) = preferred
                     .into_iter()
+                    .chain(badge_offsets(hint.rect))
                     .map(|(dx, dy)| (x + dx, y + dy))
                     .find(|&(a, b)| {
                         a >= 16
@@ -462,7 +534,10 @@ impl Hints {
                     .unwrap_or((x, y));
                 self.badges.push((x, y, code, area));
             }
-            self.prefix = self.pending.take();
+            self.points = points;
+            if first {
+                self.prefix = self.pending.take();
+            }
             return self.resolve(router);
         }
         true
@@ -492,9 +567,6 @@ impl Hints {
         if vk == VK_ESCAPE || !self.valid() {
             return false;
         }
-        if self.layout.stale() {
-            return true;
-        }
         if self.badges.is_empty() {
             if vk == VK_BACK {
                 self.pending = Pending::default();
@@ -508,6 +580,11 @@ impl Hints {
         } else if (VK_A..=VK_Z).contains(&vk) {
             self.prefix.push(vk as u8 as char);
         } else {
+            return true;
+        }
+        if (self.scanning || self.layout.stale()) && self.badges.iter().any(|b| b.2 == self.prefix)
+        {
+            // This exact code must still identify the same target after refresh.
             return true;
         }
         self.resolve(router)

@@ -24,12 +24,12 @@ Mặc định chỉ tìm ứng dụng trong AppsFolder của Windows. Có thể 
 
 [Cài đặt, phím tắt, bí danh và quản lý tệp trên Windows](docs/windows.md)
 
-## Ubuntu 24.04 LTS · GNOME 46 Wayland (Preview 7)
+## Ubuntu 24.04 LTS · GNOME 46 Wayland (Preview 8)
 
 [Hướng dẫn cài đặt, cập nhật và kiểm thử Ubuntu](linux/README.md). Đóng gói trên Ubuntu bằng `sh linux/build-deb.sh`. Từ thư mục chứa gói amd64:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview7_amd64.deb
+sudo apt install ./keyra-ubuntu24.04-preview8_amd64.deb
 keyra prepare
 ```
 

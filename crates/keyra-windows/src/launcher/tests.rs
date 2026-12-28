@@ -208,3 +208,160 @@ fn bench_launcher_ui() {
         println!("{name} ms median={:.3} p95={:.3}", times[15], times[29]);
     }
 }
+
+#[test]
+#[ignore = "desktop fixture: render synthetic file list to BGRA for visual inspection"]
+fn file_list_preview() {
+    use windows_sys::Win32::UI::HiDpi::*;
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    use windows::Win32::System::Com::*;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+    }
+    let mut app = Launcher::new().unwrap();
+    MODEL.with_borrow_mut(|m| {
+        m.files_only = true;
+        m.loaded = true;
+        m.rows = [
+            "meeting-notes.txt",
+            "Kế hoạch tháng 12.txt",
+            "console.txt",
+            "console_git.txt",
+        ]
+        .map(|name| search::file(&Path::new(r"C:\Example\Desktop").join(name)).unwrap())
+        .to_vec();
+        m.states
+            .insert(m.rows[0].target.clone(), search::Status::Open);
+        m.inspecting = m.rows.clone();
+    });
+    for width in [520, 650, 780] {
+        app.resize_controls(width);
+        let height = HEIGHT * width / WIDTH;
+        unsafe {
+            app.refresh_rows();
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits = null_mut();
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!bits.is_null());
+            let old = SelectObject(dc, bitmap);
+            for mode in ["files", "search"] {
+                MODEL.with_borrow_mut(|m| {
+                    m.files_only = mode == "files";
+                    if m.files_only {
+                        m.rows[0] =
+                            search::file(Path::new(r"C:\Example\Desktop\meeting-notes.txt"))
+                                .unwrap();
+                        m.rows[1] =
+                            search::file(Path::new(r"C:\Example\Desktop\Kế hoạch tháng 12.txt"))
+                                .unwrap();
+                    } else {
+                        for (i, (name, path)) in [
+                            ("File Explorer", r"C:\Windows\explorer.exe"),
+                            ("Notepad", r"C:\Windows\System32\notepad.exe"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let item = search::Entry::indexed(
+                                name.into(),
+                                path.into(),
+                                true,
+                                Some(path.into()),
+                            );
+                            m.icons.insert(
+                                Icon::key(&item, icon_side(width)),
+                                Icon::load(&item, icon_side(width)),
+                            );
+                            m.rows[i] = item;
+                        }
+                    }
+                    m.inspecting = m.rows.clone();
+                });
+                app.refresh_rows();
+                SendMessageW(
+                    app.hwnd,
+                    WM_PRINT,
+                    dc as usize,
+                    (PRF_CLIENT | PRF_CHILDREN) as isize,
+                );
+                GdiFlush();
+                let data =
+                    std::slice::from_raw_parts(bits.cast::<u8>(), (width * height * 4) as usize);
+                if let Some(dir) = std::env::var_os("KEYRA_PREVIEW_DIR") {
+                    std::fs::write(Path::new(&dir).join(format!("{mode}-{width}.bgra")), data)
+                        .unwrap();
+                }
+                assert!(
+                    data.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[..3] == [255, 245, 240])
+                );
+                if mode == "files" {
+                    let sample = |x, y| {
+                        let index = ((y * width / WIDTH * width + x * width / WIDTH) * 4) as usize;
+                        &data[index..index + 3]
+                    };
+                    assert_eq!(
+                        sample(469i32, LIST_Y + 7),
+                        [255, 245, 240],
+                        "button corner must match selection"
+                    );
+                }
+            }
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+    }
+    drop(app);
+    unsafe {
+        CoUninitialize();
+    }
+}
+
+#[test]
+#[ignore = "desktop: checks live launcher pixels after a modal dialog disables its owner"]
+fn launcher_keeps_rows_after_modal() {
+    let mut app = Launcher::new().unwrap();
+    app.resize_controls(650);
+    MODEL.with_borrow_mut(|m| {
+        m.files_only = true;
+        m.rows = vec![search::file(Path::new(r"C:\Example\Desktop\test.txt")).unwrap()];
+        m.inspecting = m.rows.clone();
+    });
+    app.refresh_rows();
+    // Read the live surface, not WM_PRINT: printing would repaint and mask
+    // any drawing by the default control procedure between WM_PAINT events.
+    unsafe {
+        ShowWindow(app.hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(app.hwnd);
+        let sample = || {
+            let dc = GetDC(app.hwnd);
+            let color = GetPixel(dc, 380, 110);
+            ReleaseDC(app.hwnd, dc);
+            color
+        };
+        let before = sample();
+        assert_eq!(before, 0xfff5f0);
+        EnableWindow(app.hwnd, 0);
+        EnableWindow(app.hwnd, 1);
+        assert_eq!(sample(), before, "modal owner background changed");
+        SendMessageW(app.hwnd, WM_UPDATEUISTATE, 0x30001, 0);
+        SendMessageW(app.hwnd, WM_UPDATEUISTATE, 0x30002, 0);
+        assert_eq!(sample(), before, "keyboard focus cues covered the rows");
+    }
+}

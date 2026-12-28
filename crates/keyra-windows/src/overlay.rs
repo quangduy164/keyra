@@ -21,6 +21,7 @@ const CLEAR: u32 = 0x00010101;
 const VIOLET: u32 = 0x00e84377;
 const WHITE: u32 = 0xffffff;
 
+#[derive(PartialEq, Eq, Hash)]
 pub enum BadgeKind {
     Click,
     Scroll,
@@ -51,8 +52,41 @@ impl Overlay {
     }
 
     pub fn display(&self, badges: Vec<Badge>) {
+        // WM_PAINT clips clearing and drawing to the union of changed badges.
+        // A newly created window still needs a full paint.
+        let partial = unsafe { IsWindowVisible(self.hwnd) != 0 }
+            && BADGES.with(|items| {
+                let old = items.borrow();
+                if old
+                    .iter()
+                    .chain(&badges)
+                    .any(|b| matches!(b.3, BadgeKind::Message))
+                {
+                    return false;
+                }
+                let before: std::collections::HashSet<_> = old.iter().collect();
+                let after: std::collections::HashSet<_> = badges.iter().collect();
+                for (x, y, _, _) in before.symmetric_difference(&after).copied() {
+                    let rect = RECT {
+                        left: x + PAD - 25,
+                        top: y + PAD - 13,
+                        right: x + PAD + 25,
+                        bottom: y + PAD + 13,
+                    };
+                    unsafe {
+                        InvalidateRect(self.hwnd, &rect, 0);
+                    }
+                }
+                true
+            });
         BADGES.with(|items| *items.borrow_mut() = badges);
-        self.refresh();
+        if partial {
+            unsafe {
+                UpdateWindow(self.hwnd);
+            }
+        } else {
+            self.refresh();
+        }
     }
 
     pub fn hide(&self) {

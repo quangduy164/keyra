@@ -1,4 +1,4 @@
-import {place} from './gnome/layout.js';
+import {place, reconcile} from './gnome/layout.js';
 import assert from 'node:assert/strict';
 import {Selection} from './gnome/drag.js';
 
@@ -50,3 +50,16 @@ quick.update(quick.released);
 quick.finish();
 assert.deepEqual(events, [[40, 50], 'down', [12, 51], 'up']);
 console.log('Reverse swipe and bounded badge placement OK');
+
+const old = [{index: 0, code: 'AA', badge: {}}, {index: 1, code: 'AS', badge: {}}];
+const points = [{index: 0}, {index: 1}];
+const moved = reconcile(old, points, [1, 0], ['AA', 'AS'], 'A');
+assert.equal(moved.prefix, 'A');
+assert.equal(moved.items[0].badge, old[1].badge);
+assert.deepEqual(moved.items.map(item => item.code), ['AS', 'AA']);
+for (const prefix of ['A', 'AA']) {
+    const replaced = reconcile(old, points, [1, null], ['AA', 'AS'], prefix);
+    assert.equal(replaced.prefix, '');
+    assert.deepEqual(replaced.removed, [old[0]]);
+}
+console.log('Badge identity, reorder and stale prefix cancellation OK');

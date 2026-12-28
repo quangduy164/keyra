@@ -28,3 +28,5 @@ Trên Ubuntu chạy [GTK/AT-SPI dưới Xvfb và Node](../linux/README.md) cùng
 | Cuộn rồi thả Caps, đổi cửa sổ | Dừng cuộn, trả lại phím ↑↓. |
 
 Kiểm tra thêm DPI 100% và 150% trên Windows. Với Ubuntu cần GNOME 46 Wayland để thử Super + Space, đổi bộ gõ và khóa màn hình; Xvfb không chạy GNOME Shell.
+
+Với Caps + F, chạy `cargo test --locked -p keyra-windows verify_hint_refresh -- --ignored` trên desktop rảnh. Bài thử di chuyển nút 170 px, kiểm tra nhãn cũ trong lúc chờ và mã sau khi cập nhật, không nhấp. Trên Ubuntu chạy thêm `node linux/test_drag.mjs` và kiểm tra AT-SPI ở trên. Thử thủ công với nội dung chat đang chạy: gõ một phần mã, chờ bố cục đổi rồi gõ tiếp. Nếu nhóm mục tiêu đã đổi, Keyra phải hủy phần nhập cũ.

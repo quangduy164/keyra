@@ -2,6 +2,10 @@
 
 ## Chưa phát hành
 
+- Windows: dùng Direct2D và DirectWrite cho tìm kiếm và quản lý tệp. Icon trong suốt, nút Gỡ theo dòng và phím tắt gọn hơn. Xem [quy tắc và ảnh mẫu](design.md).
+
+- Windows và Ubuntu Preview 8: Caps + F giữ nhãn khi quét nền, cập nhật vị trí theo định danh UI Automation hoặc AT-SPI. Hủy mã đang gõ nếu nhóm mục tương ứng thay đổi.
+
 - Ubuntu Preview 7: cải thiện vuốt nhanh, terminal và liên kết, nhận mã nhãn sớm, kiểm tra lại bố cục và tự dò vùng cuộn. Launcher GTK hỗ trợ phân trang, tìm tab theo đường dẫn và mở lại nhanh. Thêm Ctrl + Alt + Esc để khôi phục Caps Lock và [số đo GTK](docs/benchmark-linux.md).
 
 - Windows: lưu điểm thả Caps cho cú vuốt nhanh, hủy chọn chữ cũ khi bắt đầu lần mới, tự làm mới nhãn khi bố cục đổi.

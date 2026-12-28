@@ -15,7 +15,6 @@ pub const LINE: u32 = 0xeee6e5;
 pub const KEY: u32 = 0xfaf6f5;
 pub const BORDER: u32 = 0xd8cbc8;
 pub const DANGER: u32 = 0x3623b4;
-pub const DANGER_BG: u32 = 0xf1f0ff;
 pub const MINT: u32 = 0xc9e695;
 
 // Private GDI fonts: Windows copies the bytes and releases them on process exit.
@@ -104,49 +103,12 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::core::PCWSTR;
 
 pub struct Icon {
-    side: i32,
-    normal: Vec<u8>,
-    selected: Vec<u8>,
+    pub side: u32,
+    // Premultiplied BGRA. Let Direct2D blend against the actual row.
+    pub pixels: Vec<u8>,
 }
 
 impl Icon {
-    pub fn draw(&self, dc: HDC, r: RECT, selected: bool) {
-        let n = self.side;
-        let bits = if selected {
-            &self.selected
-        } else {
-            &self.normal
-        };
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: n,
-                biHeight: -n,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // Top-down BGRA, already at the target DPI. No GDI stretch.
-        unsafe {
-            SetDIBitsToDevice(
-                dc,
-                r.left + (r.right - r.left - n) / 2,
-                r.top + (r.bottom - r.top - n) / 2,
-                n as u32,
-                n as u32,
-                0,
-                0,
-                0,
-                n as u32,
-                bits.as_ptr().cast(),
-                &info,
-                DIB_RGB_COLORS,
-            );
-        }
-    }
-
     pub fn key(item: &Item, side: u32) -> String {
         let id = if item.app {
             &item.target
@@ -258,14 +220,7 @@ impl Icon {
             if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
                 return None;
             }
-            let mut selected = pixels.clone();
-            composite(&mut selected, ACTIVE);
-            composite(&mut pixels, BG);
-            Some(Self {
-                side: n as i32,
-                normal: pixels,
-                selected,
-            })
+            Some(Self { side: n, pixels })
         }
     }
 
@@ -314,17 +269,5 @@ impl Icon {
                 WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &bitmap.ok()?).ok()
             }
         }
-    }
-}
-
-// WIC supplies premultiplied BGRA; COLORREF stores red in the low byte.
-fn composite(pixels: &mut [u8], color: u32) {
-    let [r, g, b, _] = color.to_le_bytes();
-    for p in pixels.as_chunks_mut::<4>().0 {
-        let inv = 255 - u16::from(p[3]);
-        for (dst, bg) in p[..3].iter_mut().zip([b, g, r]) {
-            *dst = dst.saturating_add(((inv * u16::from(bg) + 127) / 255) as u8);
-        }
-        p[3] = 255;
     }
 }

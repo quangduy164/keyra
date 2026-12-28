@@ -22,11 +22,11 @@ install -Dm644 README.md "$stage/usr/share/doc/keyra/README.md"
 install -m 644 "$ext/schemas/gschemas.compiled" "$share/schemas/"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: keyra
-Version: 0.1.0~preview7
+Version: 0.1.0~preview8
 Architecture: $arch
 Maintainer: Keyra <keyra@keyra.local>
 Depends: gnome-shell (>= 46), gnome-shell (<< 47), libgtk-4-1 (>= 4.6), libglib2.0-0t64, libatspi2.0-0t64, gnome-shell-common, gsettings-desktop-schemas, at-spi2-core, xkb-data
 Description: Keyboard navigation and launcher for GNOME Shell 46
  Search applications and files, select controls and scroll with Caps Lock.
 EOF
-dpkg-deb --root-owner-group --build "$stage" ../target/keyra-ubuntu24.04-preview7_$arch.deb
+dpkg-deb --root-owner-group --build "$stage" ../target/keyra-ubuntu24.04-preview8_$arch.deb

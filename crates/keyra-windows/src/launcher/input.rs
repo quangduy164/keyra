@@ -1,7 +1,62 @@
 use super::*;
 
 impl Launcher {
+    fn pointer(&self, msg: &MSG) {
+        use windows_sys::Win32::Foundation::POINT;
+        if self.layout_width == 0 || (msg.hwnd != self.hwnd && !self.buttons.contains(&msg.hwnd)) {
+            return;
+        }
+        // Parent and child windows alternate as the pointer crosses a button.
+        // Hit-test in parent coordinates so the row doesn't disappear on entry.
+        unsafe {
+            if msg.message == WM_MOUSEMOVE {
+                TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: msg.hwnd,
+                    dwHoverTime: 0,
+                });
+            }
+            let mut pos = POINT::default();
+            if GetCursorPos(&mut pos) == 0 {
+                return;
+            }
+            let hit = WindowFromPoint(pos);
+            let hot = if self.buttons.contains(&hit) {
+                GetDlgCtrlID(hit) as usize
+            } else {
+                0
+            };
+            ScreenToClient(self.hwnd, &mut pos);
+            let y = pos.y * WIDTH / self.layout_width - LIST_Y;
+            let hover = (y >= 0 && y < ROW_H * ROWS as i32 && (hit == self.hwnd || hot >= REMOVE))
+                .then_some((y / ROW_H) as usize);
+            let changed = MODEL.with_borrow_mut(|m| {
+                if (m.hover, m.hot) == (hover, hot) {
+                    return false;
+                }
+                m.hover = hover;
+                m.hot = hot;
+                true
+            });
+            if changed {
+                self.sync_buttons();
+                InvalidateRect(self.hwnd, null(), 0);
+                for &b in &self.buttons[..2] {
+                    InvalidateRect(b, null(), 0);
+                }
+            }
+        }
+    }
+
     pub fn process(&mut self, msg: &MSG) -> bool {
+        if matches!(
+            msg.message,
+            WM_MOUSEMOVE | windows_sys::Win32::UI::Controls::WM_MOUSELEAVE
+        ) {
+            self.pointer(msg);
+            return false;
+        }
         if msg.hwnd == self.hwnd {
             match msg.message {
                 ACTION => self.action(msg.wParam),
@@ -30,6 +85,7 @@ impl Launcher {
                     }
                     if !self.visible() {
                         self.search.idle();
+                        canvas::release();
                         MODEL.with_borrow_mut(|m| {
                             m.rows = Vec::new();
                             m.inspecting.clear();
@@ -120,6 +176,7 @@ impl Launcher {
                         self.sync_edit();
                     }
                 }
+                CLOSE => self.hide(),
                 BLUR => {
                     if unsafe { GetForegroundWindow() } != self.hwnd {
                         self.hide()
@@ -153,6 +210,7 @@ impl Launcher {
             };
             unsafe {
                 SetFocus(order[(index + step) % order.len()]);
+                self.sync_buttons();
             }
             return true;
         }
@@ -180,7 +238,11 @@ impl Launcher {
                 VK_ESCAPE => self.hide(),
                 VK_UP | VK_DOWN => {
                     self.sync_edit();
-                    MODEL.with_borrow_mut(|m| m.step(vk == VK_DOWN));
+                    MODEL.with_borrow_mut(|m| {
+                        m.hover = None;
+                        m.hot = 0;
+                        m.step(vk == VK_DOWN)
+                    });
                     self.redraw();
                 }
                 _ => return false,

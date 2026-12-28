@@ -1,6 +1,6 @@
 # Keyra · Ubuntu 24.04 LTS · GNOME 46 Wayland
 
-Bản thử nghiệm 7 có năm thao tác:
+Bản thử nghiệm 8 có năm thao tác:
 
 | Phím | Chức năng |
 | --- | --- |
@@ -10,12 +10,16 @@ Bản thử nghiệm 7 có năm thao tác:
 | Caps + ↑/↓ | Cuộn trang, giữ để tăng tốc. |
 | Caps + H | Bật hoặc tắt Hyper. |
 
+## Cập nhật từ Preview 7
+
+Chạy `keyra disable` trước khi cài gói mới, sau đó làm theo các bước bên dưới. Đăng xuất để GNOME nạp lại mã tiện ích.
+
 ## Cài lần đầu
 
 Dùng Ubuntu Desktop 24.04 amd64, GNOME Shell 46, phiên Wayland. Mở Terminal tại thư mục chứa gói:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview7_amd64.deb
+sudo apt install ./keyra-ubuntu24.04-preview8_amd64.deb
 keyra prepare
 ```
 
@@ -40,7 +44,7 @@ keyra info
 
 - Wayland dùng vùng chữ do ứng dụng cung cấp thay cho kiểu con trỏ chữ I. Vuốt rất nhanh hoặc ứng dụng tự vẽ chữ có thể không được nhận diện.
 - Cuộn ưu tiên vùng đã ghim, vùng chứa tiêu điểm rồi vùng lớn nhất. Nếu chưa có kết quả sau 100 ms hoặc thả phím sớm, dùng giữa cửa sổ. Con trỏ có thể di chuyển tạm thời.
-- Nhãn được quét trước sau 160 ms giữ yên. Keyra có thể dùng lại kết quả trong 1,2 giây trên cùng cửa sổ sau kiểm tra mẫu, kiểm tra luân phiên tối đa 8 mục mỗi 350 ms và xác minh mục trước khi bấm. Không phát hiện được mọi thay đổi trong ứng dụng.
+- Nhãn được quét trước sau 160 ms giữ yên. Keyra có thể dùng lại kết quả trong 1,2 giây trên cùng cửa sổ sau kiểm tra mẫu, kiểm tra luân phiên tối đa 8 mục mỗi 350 ms và xác minh mục trước khi bấm. Khi quét lại, giữ lớp nhãn và mã của các mục còn nhận diện được nếu bộ mã cho phép. Nếu nhóm mục ứng với ký tự đang gõ thay đổi, nhập lại mã để tránh chọn nhầm. Không phát hiện được mọi thay đổi trong ứng dụng.
 - Enter ưu tiên cửa sổ đang mở. Nếu chưa tìm thấy, thử tab nền có đường dẫn đầy đủ duy nhất qua AT-SPI. Ctrl + Enter yêu cầu cửa sổ mới nếu ứng dụng hỗ trợ. Khi không hỗ trợ, Keyra mở theo mặc định của hệ thống. Danh sách hiển thị theo nhóm 40 mục. Sau khi đóng bằng Esc hoặc chọn kết quả, GTK chờ khoảng 15 giây để mở lại nhanh. Worker AT-SPI nghỉ khoảng 8 giây rồi thoát.
 
 ## Rust Core

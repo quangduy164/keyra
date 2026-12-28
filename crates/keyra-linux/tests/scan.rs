@@ -103,6 +103,15 @@ fn verify_visible_controls() {
     }
     assert_eq!(request(json!({"index":index})), false);
     assert_eq!(request(json!({"check":0})), true);
+    let refreshed = request(json!({"pid":pid,"refresh":true}));
+    let moved = refreshed[2]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|p| p[1].as_i64().unwrap() < 70)
+        .unwrap();
+    assert_eq!(refreshed[5][moved], index);
+    assert_eq!(request(json!({"index":moved})), true);
     drop(input);
     assert!(worker.wait().unwrap().success());
     win.close();

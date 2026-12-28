@@ -41,7 +41,7 @@ GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 | Hiện tượng | Bắt đầu từ | Theo tiếp |
 | --- | --- | --- |
 | Sai kết quả trên cả hai hệ | keyra-core/search.rs: chuẩn hóa, lập chỉ mục | search/aliases.rs, ranking.rs (Nucleo), history.rs |
-| Sai hàng hoặc icon Windows | keyra-windows/launcher.rs: cửa sổ, DPI | launcher/model.rs, render.rs, picker.rs |
+| Sai hàng hoặc icon Windows | keyra-windows/launcher.rs: cửa sổ, DPI | launcher/model.rs, canvas.rs (Direct2D/DirectWrite), render.rs, picker.rs |
 | Enter mở nhầm | launcher/input.rs → actions.rs | search/workers.rs → app_window.rs hoặc documents.rs |
 | Không thấy ứng dụng hay mất lịch sử | search/catalog.rs | search/storage.rs |
 | Thiếu nhãn / bấm sai | hints.rs → automation.rs | automation/scanner.rs → visibility.rs |

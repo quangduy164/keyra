@@ -1,8 +1,9 @@
 //! COM interfaces never cross threads. UI receives only physical screen points.
 use crate::overlay::{Region, click};
 use crate::scroll::{self, Area};
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct HintPoint {
+    pub id: Option<Vec<i32>>,
     pub point: (i32, i32),
     pub area: Option<Area>,
     pub rect: Option<RECT>,

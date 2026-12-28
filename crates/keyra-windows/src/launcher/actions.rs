@@ -34,6 +34,8 @@ impl Launcher {
     }
     pub(super) fn query(&self, q: String) {
         MODEL.with_borrow_mut(|m| {
+            m.hover = None;
+            m.hot = 0;
             m.query = q;
             m.filter(true);
         });
@@ -61,6 +63,9 @@ impl Launcher {
             let picked = pick(self.hwnd);
             unsafe {
                 SetFocus(self.edit);
+                // Native child controls can repaint on enable. Restore the
+                // placeholder even when cancelling leaves the model unchanged.
+                InvalidateRect(self.edit, null(), 1);
             }
             let Some(first) = picked.first().cloned() else {
                 return;

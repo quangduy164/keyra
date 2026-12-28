@@ -8,7 +8,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {place} from './layout.js';
+import {place, reconcile} from './layout.js';
 import {Launcher} from './launcher.js';
 import {dragPixels, helpMs} from './core.js';
 import {Selection} from './drag.js';
@@ -601,14 +601,14 @@ export default class Keyra extends Extension {
         });
     }
 
-    async _start(refresh = false) {
+    async _start() {
         this._endDrag();
         this._stop();
         const window = global.display.focus_window;
         if (!window || window.get_pid() <= 0)
             return;
         const s = {window, frame: window.get_frame_rect(), prefix: '', cursor: 0,
-            started: GLib.get_monotonic_time(), early: [], refresh};
+            started: GLib.get_monotonic_time(), early: [], capacity: 0};
         this._session = s;
         try {
             if (!this._capture(s))
@@ -629,7 +629,7 @@ export default class Keyra extends Extension {
                 return GLib.SOURCE_REMOVE;
             });
             const cache = s.worker.cache;
-            const cached = !reuse && !refresh && cache && onWindow(cache) &&
+            const cached = !reuse && cache && onWindow(cache) &&
                 s.started - cache.started < 1200000 &&
                 await this._request(s.worker, {check: 0}) === false;
             if (this._session !== s)
@@ -644,14 +644,7 @@ export default class Keyra extends Extension {
                 return;
             if (!onWindow(s))
                 return this._stop();
-            const buffer = window.get_buffer_rect();
-            const points = data ? mapPoints(data, s.frame, buffer)
-                .filter(p => this._pointInWindow(window, p.x, p.y)) : [];
-            if (data) {
-                const regions = this._regions(s, data);
-                points.unshift(...regions);
-                points.length = Math.min(points.length, 400);
-            }
+            const points = this._points(s, data);
             if (!points.length)
                 return this._stop('Không tìm thấy nút phù hợp. Kiểm tra hỗ trợ tiếp cận của ứng dụng.');
             GLib.Source.remove(s.timeout);
@@ -669,23 +662,58 @@ export default class Keyra extends Extension {
         }
     }
 
-    _show(s, points) {
-        s.layer.reactive = true;
+    _points(s, data) {
+        const window = s.window;
+        // Leave the keyboard grab intact. Only exclude our layer from picking.
+        s.layer.reactive = false;
+        try {
+            const buffer = window.get_buffer_rect();
+            const points = data ? mapPoints(data, s.frame, buffer)
+                .filter(p => this._pointInWindow(window, p.x, p.y)) : [];
+            if (data) {
+                const regions = this._regions(s, data);
+                points.unshift(...regions);
+                points.length = Math.min(points.length, 400);
+            }
+            return points;
+        } finally {
+            s.layer.reactive = true;
+        }
+    }
+
+    _show(s, points, previous = []) {
         const used = [];
-        const codes = labels(points.length);
-        s.items = points.map((point, i) => {
-            const suffix = point.area ? (point.pinned ? ' ✓' : ' ↕') : '';
-            const badge = new St.Label({text: codes[i] + suffix,
-                style: 'background-color: #ffe686; color: #141824; font-weight: bold; ' +
-                    'font-size: 14px; border: 1px solid #141824; border-radius: 5px; padding: 2px 5px;'});
-            if (point.area)
-                badge.style += 'background-color:#6942ce; color:white;';
-            s.layer.add_child(badge);
+        s.capacity = Math.max(s.capacity, points.length);
+        const {items, prefix, removed} = reconcile(s.items ?? [], points, previous,
+            labels(s.capacity), s.prefix);
+        s.items = items;
+        s.prefix = prefix;
+        for (const {badge} of removed)
+            badge.destroy();
+        for (const item of items) {
+            item.suffix = item.area ? (item.pinned ? ' ✓' : ' ↕') : '';
+            if (!item.badge) {
+                item.badge = new St.Label({text: item.code + item.suffix,
+                    style: 'background-color: #ffe686; color: #141824; font-weight: bold; ' +
+                        'font-size: 14px; border: 1px solid #141824; border-radius: 5px; padding: 2px 5px;'});
+                if (item.area)
+                    item.badge.style += 'background-color:#6942ce; color:white;';
+                s.layer.add_child(item.badge);
+            }
+            const badge = item.badge;
             const [, width] = badge.get_preferred_width(-1);
             const [, height] = badge.get_preferred_height(width);
-            badge.set_position(...place(used, point, s.frame, width + 2, height + 2));
-            return {...point, badge, suffix, code: codes[i]};
-        });
+            const [x, y] = place(used, item, s.frame, width + 2, height + 2);
+            if (Math.abs(badge.x - x) > 2 || Math.abs(badge.y - y) > 2)
+                badge.set_position(x, y);
+        }
+        if (!s.early) {
+            s.refreshing = false;
+            this._resolve(s);
+            if (s.layer)
+                this._monitor(s);
+            return;
+        }
         const early = s.early;
         s.early = null;
         if (GLib.get_monotonic_time() - s.started < 500000) {
@@ -710,8 +738,20 @@ export default class Keyra extends Extension {
                     return;
                 s.reusable = true;
                 if (changed) {
-                    s.worker.cache = null;
-                    return this._start(true);
+                    s.refreshing = true;
+                    s.reusable = false;
+                    const data = await this._request(s.worker,
+                        {pid: s.window.get_pid(), refresh: true});
+                    if (this._session !== s)
+                        return;
+                    if (!onWindow(s) || !data)
+                        return this._stop();
+                    const points = this._points(s, data);
+                    if (!points.length)
+                        return this._stop();
+                    s.reusable = true;
+                    s.cursor = 0;
+                    return this._show(s, points, data[5]);
                 }
                 s.cursor += 8;
                 this._monitor(s);
@@ -753,7 +793,7 @@ export default class Keyra extends Extension {
         if (s.early) {
             if (key === Clutter.KEY_BackSpace)
                 s.early.length = 0;
-            else if (!s.refresh && s.early.length < 3 &&
+            else if (s.early.length < 3 &&
                 (key >= 65 && key <= 90 || key >= 97 && key <= 122))
                 s.early.push(key);
             return;
@@ -764,8 +804,14 @@ export default class Keyra extends Extension {
             s.prefix += String.fromCharCode(key).toUpperCase();
         else
             return;
+        this._resolve(s);
+    }
+
+    _resolve(s) {
         const match = s.items.find(item => item.code === s.prefix);
         if (match) {
+            if (s.refreshing)
+                return;
             if (match.area) {
                 this._wheel.pin(s.window, match.area);
                 return this._stop();
@@ -779,8 +825,12 @@ export default class Keyra extends Extension {
         if (!s.items.some(item => item.code.startsWith(s.prefix)))
             s.prefix = '';
         for (const {code, badge, suffix} of s.items) {
-            badge.visible = code.startsWith(s.prefix);
-            badge.text = code.slice(s.prefix.length) + suffix;
+            const visible = code.startsWith(s.prefix);
+            if (badge.visible !== visible)
+                badge.visible = visible;
+            const text = code.slice(s.prefix.length) + suffix;
+            if (visible && badge.text !== text)
+                badge.text = text;
         }
     }
 

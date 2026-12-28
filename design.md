@@ -2,24 +2,26 @@
 
 Keyra ưu tiên bàn phím. Khi bảng tìm kiếm mở, người dùng có thể gõ ngay, nhìn thấy dòng đang chọn và biết phím Enter sẽ làm gì. Các thao tác quản lý tệp nằm ở một màn riêng.
 
-## Launcher Compact — Win + Space
+## Launcher Windows · tìm kiếm và quản lý tệp
 
-![Launcher ở 125% DPI, đang chọn kết quả đầu tiên](docs/keyra-windows.png)
+![Tìm kiếm ở 125%](docs/keyra-windows.png)
 
-Ảnh chụp ở 125%: 650 × 340 px. Các kích thước dưới đây tính ở 96 DPI.
+![Quản lý tệp ở 125%](docs/keyra-files.png)
+
+Ảnh dựng từ cửa sổ thử với dữ liệu mẫu ở 125% (650 × 367 px). Ảnh không bao gồm bóng hay hiệu ứng của trình quản lý cửa sổ. Kích thước bên dưới tính theo DIP (96 DPI). Dùng cùng một khung khi đổi chế độ để vị trí nhập không nhảy.
 
 | Vùng | Kích thước và hành vi |
 | --- | --- |
-| Khung | 520 × 272, bán kính 17. Căn giữa vùng làm việc theo kích thước đầy đủ. Khi lọc, chỉ cạnh dưới thay đổi để ô nhập đứng yên. |
-| Tìm kiếm | Cao 58. Kính lúp, ô nhập có focus và biểu tượng thư mục **Quản lý tệp**. Trong màn tệp, mũi tên trái quay lại. |
-| Kết quả | Tối đa 4 dòng, bước 40, bắt đầu ở y = 68. Dòng chọn cao 38, xanh nhạt, chữ SemiBold. Icon nằm trong ô 24 × 24. Chấm xanh lá báo đang mở. Tệp có thư mục cha ở dòng phụ. |
-| Chân bảng | Cao 44. Bên trái hướng dẫn di chuyển hoặc thông báo trạng thái, bên phải ghi hành động của Enter. |
+| Khung | 520 × 294 khi đủ 4 dòng, bo 8. Căn giữa vùng làm việc theo kích thước đầy đủ. Khi lọc chỉ đổi cạnh dưới. Yêu cầu DWM bo góc; Windows cũ dùng vùng cắt thay thế. |
+| Đầu bảng | Cao 58. Tìm kiếm: kính lúp trái, quản lý tệp phải. Quản lý: quay lại trái, **+ Thêm tệp** phải. Ô nhập bắt đầu ở x = 55, giữ tiêu điểm khi chuyển chế độ. |
+| Danh sách | Tối đa 4 dòng, bắt đầu ở y = 68, bước 46. Nền dòng cao 42, bo 9, lề ngang 10. Tâm icon x = 34, chữ từ x = 56. Dòng đang chọn xanh nhạt, tên SemiBold; hover chỉ đổi nền nếu chưa chọn. |
+| Tệp | Dòng phụ ghi thư mục cha. Khi trùng tên và thư mục, hoặc khi rê chuột, hiện đường dẫn thư mục, rút gọn bằng dấu … nếu thiếu chỗ. Chấm xanh báo đang mở, chữ đỏ báo mất đường dẫn. |
+| Chân bảng | Cao 42. Trái: di chuyển hoặc số tệp khớp. Phải: hành động và phím Enter. Phím nền xám cao 22, bo 5, không viền. Lỗi được ưu tiên toàn chiều rộng. |
 
-- ↑ / ↓ di chuyển, quay vòng ở hai đầu. Esc đóng bảng. Tab và Shift + Tab đi qua các nút đang hiện. Viền xanh đánh dấu nút có focus.
-- Enter ở ô nhập: **Mở**, **Chuyển tới** nếu đã nhận diện cửa sổ, hoặc **Thử mở lại** nếu mất đường dẫn. Không dùng màu làm dấu hiệu duy nhất.
-- **Mở mới · Ctrl + Enter** nằm giữa chân bảng khi có kết quả và ô nhập đang được chọn. Dùng cho cả ứng dụng và tệp, bỏ qua bước tìm cửa sổ cũ. Khi chuyển sang nút quản lý bằng Tab, ẩn hướng dẫn này và không kích hoạt nút bằng Ctrl + Enter.
-- Tab → Enter từ ô nhập mở **Quản lý tệp**. Chỉ màn này có **+ Thêm tệp** và **Gỡ**. Gỡ xóa đường dẫn và điểm sử dụng khỏi Keyra, giữ tệp trên đĩa. **←** trở lại tìm kiếm.
-- Không có kết quả: gợi ý đổi từ khóa. Chưa có tệp: hướng dẫn thêm tệp. Nếu cập nhật ứng dụng lỗi, giữ danh sách cũ.
+- ↑ / ↓ di chuyển, quay vòng. Esc đóng. Tab / Shift + Tab đi qua các nút đang hiện. Viền xanh đánh dấu nút có tiêu điểm bàn phím.
+- Enter trong ô nhập: **Mở**, **Chuyển tới** hoặc **Thử mở lại**. Ctrl + Enter yêu cầu mở mới. Hai hành động được mô tả bằng chữ, không chỉ dùng màu. Khi nút có tiêu điểm, Enter kích hoạt nút, Ctrl + Enter không kích hoạt.
+- Tab → Enter từ ô tìm kiếm mở Quản lý tệp. Nút × chỉ hiện trên dòng chọn, dòng dưới chuột hoặc khi nút có tiêu điểm. Vùng bấm 30 × 30, chỉ đỏ khi trỏ vào hoặc nhấn. Nút Gỡ xóa đường dẫn và điểm sử dụng trong Keyra, giữ tệp trên đĩa. Luôn tô nền ngoài góc bo theo **màu thực của dòng**.
+- Chưa có tệp: gợi ý **+ Thêm tệp**. Không khớp: gợi ý đổi từ khóa. Nếu cập nhật ứng dụng lỗi, giữ danh sách cũ.
 
 ## Logo Keyra
 
@@ -56,27 +58,35 @@ Nhãn cao 22 pixel vật lý, rộng 30 hoặc 46 để khớp thuật toán tr�
 
 ## Màu và chữ
 
-Nguồn dùng chung: [ui.rs](crates/keyra-windows/src/ui.rs). Bảng ghi RGB; Win32 dùng COLORREF theo thứ tự BGR. Nhúng [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) theo [SIL OFL](crates/keyra-windows/assets/inter/LICENSE.txt), chỉ nạp trong tiến trình Keyra. Ô nhập 20, tên kết quả 14 Regular, dòng chọn 14 SemiBold, thông tin phụ 12. Nhãn dùng 14 px bold. Kính lúp và thư mục dùng Segoe MDL2 Assets.
+### Launcher Windows
 
-Icon 22 px ở 96 DPI, căn giữa ô 24 px. Ưu tiên logo trong suốt dành cho nền sáng của ứng dụng, sau đó dùng icon Shell. Luồng nền dùng Windows Imaging Component để thu nhỏ ảnh có kênh alpha, không phóng ảnh nhỏ. Ở 125%, icon 28 px nằm trong ô 30 px. Lưu sẵn hai bản theo màu nền trắng và xanh nhạt ở từng kích thước để khi đổi dòng chỉ cần vẽ ảnh ở đúng kích thước.
+Màu trong [render.rs](crates/keyra-windows/src/launcher/render.rs) dùng **RGB**. Không truyền trực tiếp hằng COLORREF của GDI vào Direct2D.
 
 | Vai trò | RGB |
 | --- | --- |
-| Nền / đường phân cách | `#FFFFFF` / `#E5E6EE` |
-| Chữ chính / phụ | `#20212B` / `#5C6070` |
-| Nền dòng chọn / điểm nhấn | `#EDF4FF` / `#1962C4` |
-| Nền phím Caps / viền | `#F5F6FA` / `#C8CBD8` |
-| Đang mở / nền nhãn đã ghim | `#26986B` / `#95E6C9` |
-| Mất đường dẫn, lỗi / nền nút Gỡ | `#B42336` / `#FFF0F1` |
-| Nhãn thường / vùng cuộn | `#FFE686` / `#7743E8` |
+| Nền / phân cách / viền khung | `#FFFFFF` / `#EAEAEC` / `#DCDFE5` |
+| Chữ chính / phụ | `#18181B` / `#686873` |
+| Dòng chọn / hover | `#F0F5FF` / `#F6F7F9` |
+| Điểm nhấn / nền phím | `#2563EB` / `#F3F4F6` |
+| Đang mở / lỗi / nền Gỡ khi trỏ vào | `#16A375` / `#CB343E` / `#FFE7E9` |
 
-## Triển khai và kiểm tra
+Nhúng [Inter 4.1](crates/keyra-windows/assets/inter/LICENSE.txt) theo SIL OFL. DirectWrite dùng bộ phông riêng trong bộ nhớ, dự phòng Segoe UI. Tên 14 Regular, dòng chọn 14 SemiBold, thao tác 13 SemiBold, thông tin phụ 12. Ô nhập Win32 EDIT dùng Inter 17; chỉ tự vẽ gợi ý lúc trống, nhường việc nhập và IME cho Windows.
 
-Giao diện dùng Rust, Win32 và GDI. Không truy vấn Shell, UI Automation hoặc ổ đĩa trong WM_PAINT. Tải icon cho các dòng đang hiện trên luồng nền, dùng mã ứng dụng hoặc phần mở rộng làm khóa. Khi vượt 128 mục, giữ lại nhóm đang hiện. Hiển thị chữ cái dự phòng nếu Shell chưa trả icon. Trạng thái cập nhật khoảng 2 giây một lần khi mở bảng.
+Icon ứng dụng 22 DIP, căn giữa và làm tròn theo pixel vật lý (28 px ở 125%). Ưu tiên logo trong suốt cho nền sáng rồi icon Shell. WIC thu nhỏ ở luồng nền, không phóng icon nhỏ. Lưu một bản BGRA có alpha nhân trước; Direct2D trộn lên nền dòng. TXT, kính lúp, thư mục, mũi tên, dấu cộng và × dùng nét vector. Khay, hướng dẫn Caps và nhãn vẫn dùng GDI với bảng COLORREF riêng trong [ui.rs](crates/keyra-windows/src/ui.rs).
 
-Khi đổi bố cục, kiểm tra ở 100%, 125%, 150%: không cắt dấu tiếng Việt, vị trí click khớp dòng, Tab bỏ qua nút ẩn, Enter khớp dòng hướng dẫn. Kiểm tra tìm kiếm rỗng, tên dài, mất đường dẫn, thêm/gỡ và chuyển cửa sổ. Chạy benchmark giao diện trên desktop tương tác:
+## Mở rộng và kiểm tra
+
+1. Thêm dữ liệu và điều kiện hiển thị vào [model.rs](crates/keyra-windows/src/launcher/model.rs) và [launcher.rs](crates/keyra-windows/src/launcher.rs). Dùng chung WIDTH, LIST_Y, ROW_H, FOOTER_H để vẽ và xác định vùng bấm. Cập nhật tổng chiều cao và vị trí nút khi thay đổi bố cục.
+2. Đặt hình cơ bản, font và vòng đời tài nguyên trong [canvas.rs](crates/keyra-windows/src/launcher/canvas.rs). Chỉ dùng Direct2D trên luồng giao diện. Tái sử dụng đích vẽ, cọ và kiểu chữ; giải phóng sau 15 giây đóng bảng. Không gọi Shell, UI Automation hay đọc đĩa trong WM_PAINT.
+3. Đặt màu, biểu tượng và trạng thái trong render.rs. Với nút mới, thêm tên truy cập, trạng thái thường / hover / nhấn / focus, thứ tự Tab và mô tả Enter. Nút ẩn không nhận Tab. Xử lý phím và chuột trong [input.rs](crates/keyra-windows/src/launcher/input.rs), hành động trong [actions.rs](crates/keyra-windows/src/launcher/actions.rs).
+4. Giữ lớp cửa sổ riêng `Keyra.Launcher.Window`. Không dùng `STATIC` cho cửa sổ cha: khi hộp chọn tệp bật lại cửa sổ, Windows có thể tự vẽ tiêu đề đè lên danh sách. Kiểm tra cả khi hủy chọn tệp bằng `cargo test --locked -p keyra-windows launcher_keeps_rows_after_modal -- --ignored` trên desktop trống; ảnh WM_PRINT không phát hiện lỗi này.
+5. Thử ở 100%, 125%, 150% với tên tiếng Việt, IME, tên dài, trùng tên, danh sách trống, tệp mất và thay đổi lựa chọn. Kiểm tra nền dưới icon, góc nút × và đường đi của Tab. Không dùng đường dẫn cá nhân trong ảnh mẫu.
+
+Chạy từ thư mục gốc trong PowerShell. Bài đầu xuất hai màn mẫu dạng BGRA theo thứ tự dòng từ trên xuống, rộng 520/650/780, cao `floor(294 × width / 520)`. Đổi sang PNG trước khi cập nhật ảnh tài liệu. Bài thứ hai cần PowerShell ở tiền cảnh; bỏ lượt không lấy được focus.
 
 ```powershell
+$env:KEYRA_PREVIEW_DIR = (Resolve-Path target).Path
+cargo test --locked -p keyra-windows file_list_preview -- --ignored
 cargo test --release --locked -p keyra-windows bench_launcher_ui -- --ignored --nocapture
 ```
 

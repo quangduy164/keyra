@@ -25,6 +25,7 @@ use windows_sys::{
 };
 
 mod actions;
+mod canvas;
 mod input;
 mod model;
 mod picker;
@@ -41,14 +42,15 @@ pub const STATUS: u32 = WM_APP + 15;
 pub const RESULTS: u32 = WM_APP + 11;
 const CHANGED: u32 = WM_APP + 12;
 const BLUR: u32 = WM_APP + 13;
+const CLOSE: u32 = WM_APP + 18;
 const ROWS: usize = 4;
 const WIDTH: i32 = 520;
 const LIST_Y: i32 = 68;
-const ROW_H: i32 = 40;
+const ROW_H: i32 = 46;
 fn icon_side(width: i32) -> u32 {
     ((22 * width + WIDTH / 2) / WIDTH) as u32
 }
-const FOOTER_H: i32 = 44;
+const FOOTER_H: i32 = 42;
 const HEIGHT: i32 = LIST_Y + ROW_H * ROWS as i32 + FOOTER_H;
 
 const FILES: usize = 101;
@@ -91,6 +93,8 @@ struct Model {
     inspecting: Vec<Item>,
     error: Option<&'static str>,
     files_only: bool,
+    hover: Option<usize>,
+    hot: usize,
 }
 thread_local! {static MODEL:RefCell<Model>=RefCell::default();}
 pub struct Launcher {
@@ -101,7 +105,7 @@ pub struct Launcher {
     font: HFONT,
     layout_width: i32,
     layout_height: Cell<i32>,
-    button_state: Cell<(bool, [bool; ROWS])>,
+    file_mode: Cell<bool>,
     previous: HWND,
     search: Search,
     buttons: [HWND; 2 + ROWS],
@@ -111,9 +115,26 @@ impl Launcher {
         load_inter();
         let history = search::HistoryWriter::new().map_err(|e| e.to_string())?;
         unsafe {
+            // STATIC repaints its caption directly on WM_ENABLE when a modal
+            // picker closes, bypassing WM_PAINT. Own the client area instead.
+            use windows_sys::Win32::{
+                Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError},
+                System::LibraryLoader::GetModuleHandleW,
+            };
+            let instance = GetModuleHandleW(null());
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: w!("Keyra.Launcher.Window"),
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                w!("STATIC"),
+                class.lpszClassName,
                 w!("Keyra Search"),
                 WS_POPUP | WS_CLIPCHILDREN,
                 0,
@@ -122,7 +143,7 @@ impl Launcher {
                 HEIGHT,
                 null_mut(),
                 null_mut(),
-                null_mut(),
+                instance,
                 null(),
             );
             if hwnd.is_null() {
@@ -142,12 +163,11 @@ impl Launcher {
                 null_mut(),
                 null(),
             );
-            if edit.is_null() || SetWindowSubclass(hwnd, Some(proc), 1, 0) == 0 {
+            if edit.is_null() || SetWindowSubclass(edit, Some(render::edit_proc), 1, 0) == 0 {
                 DestroyWindow(hwnd);
                 return Err("Không tạo được ô tìm kiếm".into());
             }
             SendMessageW(edit, 197, 160, 0); // EM_SETLIMITTEXT
-            SendMessageW(edit, 5377, 1, w!("Tìm ứng dụng và tệp…") as isize); // EM_SETCUEBANNER
             let buttons = std::array::from_fn(|i| {
                 button(
                     hwnd,
@@ -178,7 +198,7 @@ impl Launcher {
                 font: null_mut(),
                 layout_width: 0,
                 layout_height: Cell::default(),
-                button_state: Cell::default(),
+                file_mode: Cell::default(),
                 search,
                 buttons,
             })
@@ -240,29 +260,11 @@ impl Launcher {
                 0,
                 SWP_NOACTIVATE | SWP_NOSIZE,
             );
-            if self.layout_width != width {
-                self.layout_height.set(0);
-                for (i, &btn) in self.buttons.iter().enumerate() {
-                    let (x, y, w) = match i {
-                        0 => (470, 13, 32),
-                        1 => (356, 13, 104),
-                        _ => (449, LIST_Y + 5 + (i as i32 - 2) * ROW_H, 50),
-                    };
-                    MoveWindow(btn, s(x), s(y), s(w), s(if i >= 2 { 30 } else { 32 }), 1);
-                    if i == 0 {
-                        ShowWindow(btn, SW_SHOWNA);
-                    }
-                }
-                let f = font(s(20), 400);
-                SendMessageW(self.edit, WM_SETFONT, f as usize, 1);
-                if !self.font.is_null() {
-                    DeleteObject(self.font);
-                }
-                self.font = f;
-                self.layout_width = width;
-            }
+            self.resize_controls(width);
             MODEL.with_borrow_mut(|m| {
                 m.files_only = false;
+                m.hover = None;
+                m.hot = 0;
                 m.states.clear();
                 m.inspecting.clear();
             });
@@ -273,20 +275,69 @@ impl Launcher {
             SetFocus(self.edit);
         }
     }
+    fn resize_controls(&mut self, width: i32) {
+        unsafe {
+            if self.layout_width != width {
+                self.layout_height.set(0);
+                let s = |x: i32| x * width / WIDTH;
+                for (i, &btn) in self.buttons.iter().enumerate() {
+                    let (x, y, w) = match i {
+                        0 => (470, 13, 32),
+                        1 => (399, 13, 104),
+                        _ => (468, LIST_Y + 6 + (i as i32 - 2) * ROW_H, 30),
+                    };
+                    MoveWindow(btn, s(x), s(y), s(w), s(if i >= 2 { 30 } else { 32 }), 1);
+                    if i == 0 {
+                        ShowWindow(btn, SW_SHOWNA);
+                    }
+                }
+                let f = font(s(17), 400);
+                SendMessageW(self.edit, WM_SETFONT, f as usize, 1);
+                if !self.font.is_null() {
+                    DeleteObject(self.font);
+                }
+                self.font = f;
+                self.layout_width = width;
+            }
+        }
+    }
     fn redraw(&self) {
         self.cancel_lookup();
         MODEL.with_borrow_mut(|m| m.error = None);
         self.refresh_rows();
     }
+    fn sync_buttons(&self) {
+        let visible = MODEL.with_borrow(|m| {
+            std::array::from_fn::<_, ROWS, _>(|i| {
+                m.files_only
+                    && m.rows.get(m.top + i).is_some_and(|item| !item.app)
+                    && (m.selected == m.top + i
+                        || m.hover == Some(i)
+                        || unsafe { GetFocus() } == self.buttons[i + 2])
+            })
+        });
+        for (&btn, show) in self.buttons[2..].iter().zip(visible) {
+            unsafe {
+                if show != ((GetWindowLongW(btn, GWL_STYLE) as u32 & WS_VISIBLE) != 0) {
+                    ShowWindow(btn, if show { SW_SHOWNA } else { SW_HIDE });
+                }
+                if show {
+                    InvalidateRect(btn, null(), 0);
+                }
+            }
+        }
+    }
     fn refresh_rows(&self) {
-        let (files_only, footer, remove) = MODEL.with_borrow_mut(|m| {
+        let (files_only, footer) = MODEL.with_borrow_mut(|m| {
             let visible = &m.rows[m.top..(m.top + ROWS).min(m.rows.len())];
             if visible != m.inspecting {
                 let missing: Vec<_> = visible
                     .iter()
                     .filter(|i| {
-                        !m.icons
-                            .contains_key(&Icon::key(i, icon_side(self.layout_width)))
+                        !render::document_icon(i)
+                            && !m
+                                .icons
+                                .contains_key(&Icon::key(i, icon_side(self.layout_width)))
                     })
                     .cloned()
                     .collect();
@@ -296,16 +347,10 @@ impl Launcher {
                 m.inspecting = visible.to_vec();
                 self.search.inspect(visible.to_vec());
             }
-            (
-                m.files_only,
-                m.footer_y(),
-                std::array::from_fn::<_, ROWS, _>(|i| {
-                    m.files_only && m.rows.get(m.top + i).is_some_and(|item| !item.app)
-                }),
-            )
+            (m.files_only, m.footer_y())
         });
         unsafe {
-            let (old_mode, old_remove) = self.button_state.replace((files_only, remove));
+            let old_mode = self.file_mode.replace(files_only);
             let width = self.layout_width;
             if width == 0 {
                 return;
@@ -323,26 +368,41 @@ impl Launcher {
                     height,
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
                 );
-                let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, s(34), s(34));
-                if SetWindowRgn(self.hwnd, shape, 1) == 0 {
-                    DeleteObject(shape);
+                // Prefer compositor anti-aliased corners. A custom region would
+                // opt us out of DWM rounding, so use one only on older Windows.
+                use windows_sys::Win32::Graphics::Dwm::*;
+                let corner = DWMWCP_ROUND;
+                if DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&raw const corner).cast(),
+                    4,
+                ) < 0
+                {
+                    let shape = CreateRoundRectRgn(0, 0, width + 1, height + 1, s(18), s(18));
+                    if SetWindowRgn(self.hwnd, shape, 1) == 0 {
+                        DeleteObject(shape);
+                    }
                 }
             }
             if old_mode != files_only || old_height == 0 {
                 MoveWindow(
+                    self.buttons[0],
+                    s(if files_only { 14 } else { 470 }),
+                    s(13),
+                    s(32),
+                    s(32),
+                    1,
+                );
+                MoveWindow(
                     self.edit,
                     s(55),
-                    s(16),
-                    s(if files_only { 290 } else { 400 }),
+                    s(18),
+                    s(if files_only { 330 } else { 400 }),
                     s(28),
                     1,
                 );
-                let cue = if files_only {
-                    w!("Tìm trong tệp đã thêm…")
-                } else {
-                    w!("Tìm ứng dụng và tệp…")
-                };
-                SendMessageW(self.edit, 5377, 1, cue as isize);
+                InvalidateRect(self.edit, null(), 1);
                 InvalidateRect(self.buttons[0], null(), 0);
                 ShowWindow(
                     self.buttons[1],
@@ -357,12 +417,7 @@ impl Launcher {
                     },
                 );
             }
-            for ((button, visible), old) in self.buttons[2..].iter().zip(remove).zip(old_remove) {
-                if old == visible {
-                    continue;
-                }
-                ShowWindow(*button, if visible { SW_SHOWNA } else { SW_HIDE });
-            }
+            self.sync_buttons();
             InvalidateRect(self.hwnd, null(), 0);
         }
     }
@@ -375,6 +430,7 @@ impl Drop for Launcher {
         self.cancel_lookup();
         unsafe {
             DestroyWindow(self.hwnd);
+            canvas::release();
             if !self.font.is_null() {
                 DeleteObject(self.font);
             }
@@ -382,17 +438,15 @@ impl Drop for Launcher {
     }
 }
 
-unsafe extern "system" fn proc(
-    hwnd: HWND,
-    msg: u32,
-    w: usize,
-    l: isize,
-    _: usize,
-    _: usize,
-) -> isize {
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe {
         match msg {
             WM_ERASEBKGND => return 1,
+            WM_CLOSE => {
+                // The launcher is reused across invocations, including Alt+F4.
+                PostMessageW(hwnd, CLOSE, 0, 0);
+                return 0;
+            }
             WM_DRAWITEM if l != 0 => {
                 paint_button(&*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));
                 return 1;
@@ -408,6 +462,8 @@ unsafe extern "system" fn proc(
                 InvalidateRect(hwnd, null(), 0);
             }
             WM_COMMAND if (w >> 16) == EN_CHANGE as usize => {
+                // Clear the entire custom placeholder on the first typed glyph.
+                InvalidateRect(l as HWND, null(), 1);
                 PostMessageW(hwnd, CHANGED, 0, 0);
             }
             WM_ACTIVATE if w & 0xffff == 0 => {
@@ -420,6 +476,12 @@ unsafe extern "system" fn proc(
                 SetDCBrushColor(dc, BG);
                 return GetStockObject(DC_BRUSH) as isize;
             }
+            WM_PRINTCLIENT if w != 0 => {
+                let mut r = RECT::default();
+                GetClientRect(hwnd, &mut r);
+                MODEL.with_borrow(|m| draw(w as HDC, r, m));
+                return 0;
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
@@ -431,6 +493,6 @@ unsafe extern "system" fn proc(
             }
             _ => {}
         }
-        DefSubclassProc(hwnd, msg, w, l)
+        DefWindowProcW(hwnd, msg, w, l)
     }
 }

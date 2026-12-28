@@ -178,7 +178,7 @@ fn verify_hint_refresh() {
         assert_eq!(hints.target, owner);
         let wait = |v: &mut Hints, s: &mut Scanner, r: &mut Router| {
             let start = Instant::now();
-            while v.badges.is_empty() {
+            while v.scanning || v.layout.retry_at.is_some() {
                 assert!(start.elapsed() < Duration::from_secs(5));
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -196,13 +196,53 @@ fn verify_hint_refresh() {
         assert_ne!(MoveWindow(button, 200, 40, 120, 40, 1), 0);
         // The watcher skips this process, so supply the geometry event explicitly.
         invalidate();
-        assert!(hints.handle(label.as_bytes()[0] as u16, &mut router));
+
         assert!(hints.poll(&mut scanner, &mut router));
-        assert!(hints.badges.is_empty() && hints.prefix.is_empty());
+        assert_eq!(hints.badges.len(), 1);
+        assert_eq!(hints.badges[0].0, x);
         wait(&mut hints, &mut scanner, &mut router);
         assert_eq!(hints.badges[0].0 - x, 170);
+        assert_eq!(hints.badges[0].2, label);
         drop(hints);
         drop(scanner);
         DestroyWindow(owner);
     }
+}
+
+#[test]
+fn continuous_events_have_a_bounded_wait() {
+    let now = Instant::now();
+    let mut layout = Layout::default();
+    for i in 1..20 {
+        layout.changed(i, now + Duration::from_millis(i as u64 * 40));
+    }
+    assert!(layout.retry_at.unwrap() <= now + Duration::from_millis(360));
+}
+
+#[test]
+fn preserve_codes_on_reorder_but_do_not_redirect_a_typed_code() {
+    let points: Vec<_> = (0..23)
+        .map(|id| automation::HintPoint {
+            id: Some(vec![id]),
+            point: (id * 10, 100),
+            rect: None,
+            area: None,
+        })
+        .collect();
+    let badges: Vec<_> = labels(points.len())
+        .into_iter()
+        .map(|c| (0, 0, c, None))
+        .collect();
+    let mut next = points.clone();
+    next.reverse();
+    let mut prefix = badges.last().unwrap().2.clone();
+    let codes = reconcile(&points, &badges, &next, 23, &mut prefix);
+    assert_eq!(codes[0], prefix);
+    assert!(!prefix.is_empty());
+    next[0].id = Some(vec![500]);
+    reconcile(&points, &badges, &next, 23, &mut prefix);
+    assert!(prefix.is_empty());
+    let mut prefix = badges.last().unwrap().2[..1].to_string();
+    reconcile(&points, &badges, &next, 23, &mut prefix);
+    assert!(prefix.is_empty());
 }

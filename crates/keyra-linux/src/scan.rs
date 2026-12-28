@@ -181,6 +181,18 @@ struct Scan {
     frame: Node,
     targets: Vec<Target>,
 }
+impl Target {
+    fn in_place(&self) -> bool {
+        self.node.rect().is_some_and(|r| {
+            let [x, y, w, h] = r;
+            (x..x.saturating_add(w)).contains(&self.point[0])
+                && (y..y.saturating_add(h)).contains(&self.point[1])
+                && r.into_iter()
+                    .zip(self.rect)
+                    .all(|(a, b)| a.abs_diff(b) <= 2)
+        })
+    }
+}
 impl Scan {
     fn verify(&self, i: usize) -> bool {
         let Some(t) = self.targets.get(i) else {
@@ -188,7 +200,7 @@ impl Scan {
         };
         t.node.clear();
         t.node.states().as_ref().is_some_and(enabled)
-            && t.node.rect() == Some(t.rect)
+            && t.in_place()
             && matches_hit(&self.frame, &t.node, t.point)
     }
     fn changed(&self, cursor: usize) -> bool {
@@ -196,7 +208,7 @@ impl Scan {
         (0..n.min(8)).any(|i| {
             let t = &self.targets[(cursor.wrapping_add(i)) % n];
             t.node.clear();
-            t.node.rect() != Some(t.rect) || !t.node.states().as_ref().is_some_and(enabled)
+            !t.in_place() || !t.node.states().as_ref().is_some_and(enabled)
         })
     }
     fn collect(frame: Node, scroll: bool) -> Option<(Self, Value)> {
@@ -358,8 +370,18 @@ fn handle(last: &mut Option<Scan>, request: Value) -> Option<Value> {
             let end = serde_json::from_value(request["select"].clone()).ok()?;
             return Some(text_at(&frame, coords, end).unwrap_or(json!(false)));
         }
-        *last = None;
-        let (scan, data) = Scan::collect(frame, request["scroll"] == true)?;
+        let (scan, mut data) = Scan::collect(frame, request["scroll"] == true)?;
+        if request["refresh"] == true {
+            let old = last.as_ref().filter(|s| s.frame == scan.frame)?;
+            // AT-SPI proxies are interned by libatspi. Only send previous
+            // indices, never accessible names or object addresses.
+            let previous: Vec<_> = scan
+                .targets
+                .iter()
+                .map(|t| old.targets.iter().position(|o| o.node == t.node))
+                .collect();
+            data.as_array_mut()?.push(json!(previous));
+        }
         *last = Some(scan);
         Some(data)
     } else {

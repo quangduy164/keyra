@@ -194,6 +194,7 @@ pub(super) fn scan_with(api: &IUIAutomation, view: View, query: &ScanQuery) -> R
                 })
             {
                 areas.push(HintPoint {
+                    id: None,
                     point: (x, y),
                     area: Some(p.area),
                     rect: None,
@@ -205,6 +206,7 @@ pub(super) fn scan_with(api: &IUIAutomation, view: View, query: &ScanQuery) -> R
         areas.truncate(LIMIT);
         let offset = areas.len();
         areas.extend(targets.iter().take(LIMIT - offset).map(|t| HintPoint {
+            id: runtime_id(&t.element),
             point: t.point,
             area: None,
             rect: Some(t.rect),
@@ -221,5 +223,37 @@ pub(super) fn scan_with(api: &IUIAutomation, view: View, query: &ScanQuery) -> R
             targets,
             offset,
         })
+    }
+}
+
+// UIA runtime IDs are opaque integer sequences; never key a click by position.
+fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
+    use windows::Win32::System::Ole::*;
+    // SAFETY: GetRuntimeId transfers one SAFEARRAY of signed 32-bit integers.
+    // Validate its shape before copying, then release even on lookup failure.
+    unsafe {
+        let array = element.GetRuntimeId().ok()?;
+        if array.is_null() {
+            return None;
+        }
+        let result = (|| {
+            if SafeArrayGetDim(array) != 1 || SafeArrayGetElemsize(array) != 4 {
+                return None;
+            }
+            let first = SafeArrayGetLBound(array, 1).ok()?;
+            let last = SafeArrayGetUBound(array, 1).ok()?;
+            if last < first || last.abs_diff(first) >= 128 {
+                return None;
+            }
+            (first..=last)
+                .map(|i| {
+                    let mut part = 0_i32;
+                    SafeArrayGetElement(array, &i, (&raw mut part).cast()).ok()?;
+                    Some(part)
+                })
+                .collect()
+        })();
+        let _ = SafeArrayDestroy(array);
+        result
     }
 }
