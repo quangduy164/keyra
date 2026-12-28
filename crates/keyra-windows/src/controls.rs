@@ -110,7 +110,10 @@ impl Controls {
             view.display(vec![(
                 screen.width / 2,
                 screen.height - 84,
-                "Không chọn được mục · Nhấn Caps + F để quét lại".into(),
+                format!(
+                    "Không chọn được mục · Nhấn {} để quét lại",
+                    crate::bindings::label(crate::bindings::Slot::Hints)
+                ),
                 crate::overlay::BadgeKind::Message,
             )]);
             self.help = Some(view);
@@ -192,7 +195,7 @@ impl Controls {
                     // Give an emerging link drag a chance to cancel the scan.
                     if self.drag.as_ref().is_some_and(Drag::over_link) {
                         self.timer(PREFETCH, 50);
-                    } else if self.drag.is_some() {
+                    } else if self.drag.as_ref().is_some_and(Drag::over_text) {
                         self.timer(PREFETCH, 32);
                     } else {
                         self.scanner.prepare();

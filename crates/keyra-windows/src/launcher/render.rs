@@ -41,6 +41,10 @@ pub(super) fn paint_button(d: &DRAWITEMSTRUCT) {
                 PAPER
             });
             match id {
+                ADD if m.settings => {
+                    c.fill(bounds, 8., if hot { 0xdfeaff } else { CURRENT });
+                    c.text("Mặc định", [0., 0., width, height], Action, BLUE, CENTER);
+                }
                 ADD => {
                     c.fill(bounds, 8., if hot { 0xdfeaff } else { CURRENT });
                     c.line([12., mid], [23., mid], BLUE, 1.6);
@@ -58,7 +62,7 @@ pub(super) fn paint_button(d: &DRAWITEMSTRUCT) {
                         c.fill(bounds, 8., HOVER)
                     }
                     let color = if hot || focus { BLUE } else { SECONDARY };
-                    if m.files_only {
+                    if m.files_only || m.settings {
                         c.line([8., 16.], [24., 16.], color, 1.6);
                         c.line([8., 16.5], [15., 9.5], color, 1.6);
                         c.line([8., 15.5], [15., 22.5], color, 1.6);
@@ -132,6 +136,10 @@ pub(super) fn draw(dc: HDC, r: RECT, m: &Model) {
                 0.,
                 RULE,
             );
+        }
+        if m.settings {
+            keys_view(c, m, footer);
+            return;
         }
         if !m.files_only {
             c.ring(29., 27., 6.7, SECONDARY);
@@ -238,6 +246,52 @@ pub(super) fn draw(dc: HDC, r: RECT, m: &Model) {
     }
 }
 
+fn keys_view(c: &Canvas, m: &Model, footer: f32) {
+    use crate::bindings::Slot;
+    let keys = crate::bindings::get();
+    c.text("Phím tắt", [56., 0., 300., 58.], Strong, INK, LEFT);
+    for (i, slot) in Slot::ALL.into_iter().enumerate() {
+        let y = (LIST_Y + i as i32 * ROW_H) as f32;
+        let active = m.key_row == i;
+        if active || m.hover == Some(i) {
+            let bg = if active { CURRENT } else { HOVER };
+            c.fill([10., y, WIDTH as f32 - 20., 42.], 9., bg);
+        }
+        let style = if active { Strong } else { Body };
+        c.text(slot.title(), [24., y, 250., 42.], style, INK, LEFT);
+        if active && m.recording {
+            c.text("Nhấn phím mới…", [280., y, 216., 42.], Action, BLUE, RIGHT);
+            continue;
+        }
+        let label = keys.label(slot);
+        let w = 20. + 7.2 * label.chars().count() as f32;
+        let cap = [496. - w, y + 9., w, 24.];
+        c.fill(cap, 6., if active { PAPER } else { 0xf3f4f6 });
+        c.text(&label, cap, Small, INK, CENTER);
+    }
+    let h = FOOTER_H as f32;
+    if let Some(error) = m.error {
+        c.text(error, [20., footer, 480., h], Small, RED, LEFT);
+        return;
+    }
+    let focus = unsafe { GetDlgCtrlID(GetFocus()) } as usize;
+    let (hint, action) = if m.recording {
+        ("Esc  Hủy     Backspace  Mặc định", None)
+    } else {
+        match focus {
+            FILES => ("Tab để chuyển nút", Some("Quay lại")),
+            ADD => ("Tab để chuyển nút", Some("Đặt lại tất cả")),
+            _ => ("↑ ↓  Chọn     Backspace  Mặc định", Some("Đổi phím")),
+        }
+    };
+    c.text(hint, [20., footer, 300., h], Small, SECONDARY, LEFT);
+    if let Some(action) = action {
+        c.text(action, [300., footer, 141., h], Small, BLUE, RIGHT);
+        c.fill([449., footer + 10., 51., 22.], 5., 0xf3f4f6);
+        c.text("Enter", [449., footer, 51., h], Small, SECONDARY, CENTER);
+    }
+}
+
 fn footer_bar(c: &Canvas, m: &Model, y: f32) {
     let h = FOOTER_H as f32;
     let key = |x, w, label: &str| {
@@ -323,6 +377,7 @@ pub(super) unsafe extern "system" fn edit_proc(
         if matches!(msg, WM_PAINT | WM_PRINTCLIENT)
             && GetWindowTextLengthW(hwnd) == 0
             && GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0
+            && !MODEL.with_borrow(|m| m.settings)
         {
             let mut r = RECT::default();
             GetClientRect(hwnd, &mut r);

@@ -1,5 +1,11 @@
 //! Compact tray rows, with native popup keyboard handling and dismissal.
-use crate::{HINTS, TOGGLE, keyboard, ui::*, wide};
+use crate::{
+    HINTS, KEYS, TOGGLE,
+    bindings::{self, Key, Slot},
+    keyboard,
+    ui::*,
+    wide,
+};
 use keyra_core::{Command, Menu};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -73,14 +79,15 @@ pub fn choose(owner: HWND, commands: &Menu, active: bool) -> usize {
                 add(
                     TOGGLE,
                     if active {
-                        "&Hyper Key · Bật"
+                        "Hyper Key · Bật"
                     } else {
-                        "&Hyper Key · Tắt"
+                        "Hyper Key · Tắt"
                     },
-                    "Caps + H",
+                    &bindings::label(Slot::Toggle),
                     true,
                 );
-                add(HINTS, "Hint Mode (&F)", "Caps + F", active);
+                add(HINTS, "Hint Mode", &bindings::label(Slot::Hints), active);
+                add(KEYS, "Phím tắt", "P", true);
                 add(i + 1, "Thoát Keyra", "Q", true);
             } else {
                 add(i + 1, cmd.label(), &(i + 1).to_string(), true);
@@ -113,12 +120,21 @@ pub fn mnemonic(menu: HMENU, key: usize) -> isize {
     unsafe {
         let count = GetMenuItemCount(menu);
         let quit = GetMenuItemID(menu, count - 1) as usize;
-        let id = match (key as u8).to_ascii_uppercase() {
-            b'H' => TOGGLE,
-            b'F' => HINTS,
-            b'Q' => quit,
-            n @ b'1'..=b'3' if usize::from(n - b'0') < quit => (n - b'0') as usize,
-            _ => return 0,
+        // Bound letters win, so the menu always matches the Caps layer.
+        let typed = (key as u8).to_ascii_uppercase();
+        let keys = bindings::get();
+        let bound = |slot| keys.get(slot).key == Key::Letter(typed);
+        let id = if bound(Slot::Toggle) {
+            TOGGLE
+        } else if bound(Slot::Hints) {
+            HINTS
+        } else {
+            match typed {
+                b'P' => KEYS,
+                b'Q' => quit,
+                n @ b'1'..=b'3' if usize::from(n - b'0') < quit => (n - b'0') as usize,
+                _ => return 0,
+            }
         };
         for pos in 0..count {
             if GetMenuItemID(menu, pos) == id as u32
@@ -131,8 +147,21 @@ pub fn mnemonic(menu: HMENU, key: usize) -> isize {
     }
 }
 
+// Unscaled width of the key cap on the right of a row.
+fn chip(key: &str) -> i32 {
+    match key.chars().count() {
+        0 | 1 => 23,
+        n => 68.max(26 + 6 * n as i32),
+    }
+}
+
 pub fn measure(item: &mut MEASUREITEMSTRUCT) {
-    item.itemWidth = (258 * item.itemData / 96) as u32;
+    let widest = [Slot::Toggle, Slot::Hints]
+        .map(|slot| chip(&bindings::label(slot)))
+        .into_iter()
+        .max()
+        .unwrap_or(68);
+    item.itemWidth = ((190 + widest) as usize * item.itemData / 96) as u32;
     item.itemHeight = (38 * item.itemData / 96) as u32;
 }
 
@@ -157,6 +186,7 @@ pub fn draw(item: &DRAWITEMSTRUCT) {
         let (title, glyph) = match id {
             TOGGLE => ("Hyper Key", "\u{e765}"),
             HINTS => ("Hint Mode", "\u{e7c9}"),
+            KEYS => ("Phím tắt", "\u{e713}"),
             _ if key == "Q" => ("Thoát Keyra", "\u{e8bb}"),
             _ => (name, "\u{e8a7}"),
         };
@@ -219,7 +249,9 @@ pub fn draw(item: &DRAWITEMSTRUCT) {
             r.left + s(35),
             DT_CENTER,
         );
-        text(title, normal, fg, r.left + s(43), r.right - s(100), DT_LEFT);
+        let right = r.right - s(14);
+        let left = right - s(chip(key));
+        text(title, normal, fg, r.left + s(43), left - s(6), DT_LEFT);
         if id == TOGGLE {
             let on = keyboard::enabled();
             let color = if on { GREEN } else { MUTED };
@@ -236,19 +268,17 @@ pub fn draw(item: &DRAWITEMSTRUCT) {
                 small,
                 MUTED,
                 r.left + s(138),
-                r.right - s(84),
+                left - s(4),
                 DT_LEFT,
             );
         }
-        let right = r.right - s(14);
-        let left = right - s(if key.len() > 1 { 68 } else { 23 });
-        let chip = RECT {
+        let cap = RECT {
             left,
             right,
             top: r.top + s(8),
             bottom: r.bottom - s(8),
         };
-        rounded(dc, chip, s(5), if hover { BG } else { KEY }, LINE);
+        rounded(dc, cap, s(5), if hover { BG } else { KEY }, LINE);
         text(key, small, muted, left, right, DT_CENTER);
         RestoreDC(dc, saved);
         for f in [icon, normal, small] {

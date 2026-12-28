@@ -37,7 +37,7 @@ Khi Keyra đang chạy, giữ **Caps Lock** và nhấn **H** để bật hoặc 
 | --- | --- |
 | Giữ Caps Lock + ↑ / ↓ | Cuộn lên / xuống |
 | Giữ Caps Lock + F | Chọn theo nhãn |
-| Giữ Caps Lock + vuốt một ngón | Bôi đen chữ |
+| Giữ Caps Lock + vuốt một ngón | Bôi đen chữ, hoặc kéo như giữ chuột trái |
 | Giữ Caps Lock một mình rồi thả | Không gửi phím |
 | Ctrl+Alt+Backspace | Tắt Hyper khẩn cấp |
 
@@ -53,7 +53,24 @@ notepad keyra.toml
 cargo run --locked -- keyra.toml
 ```
 
-Đổi shortcut thành "Alt+Space" hoặc "Ctrl+Alt+Space" nếu cần. Mặc định `commands = []`. Muốn thêm lại các mục mở nhanh trong menu khay hệ thống, đặt `commands = ["notepad", "calculator", "explorer"]` trong cấu hình riêng. Không truyền đường dẫn thì dùng cấu hình mặc định nhúng lúc build.
+`shortcut` là phím mở tìm kiếm mặc định, ví dụ "Alt+Space" hoặc "Ctrl+Alt+K". Khi chạy không kèm tệp cấu hình, phím đã đổi trong màn **Phím tắt** được ưu tiên. Mặc định `commands = []`. Muốn thêm lại các mục mở nhanh trong menu khay hệ thống, đặt `commands = ["notepad", "calculator", "explorer"]` trong cấu hình riêng. Không truyền đường dẫn thì dùng cấu hình mặc định nhúng lúc build.
+
+### Đổi phím tắt
+
+Mở biểu tượng K ở khay hệ thống rồi chọn **Phím tắt**, hoặc mở tìm kiếm và gõ "phím tắt". Dùng ↑/↓ chọn dòng, nhấn **Enter** rồi nhấn phím mới. Keyra áp dụng ngay, không cần khởi động lại.
+
+| Dòng | Phím nhận | Mặc định |
+| --- | --- | --- |
+| Mở tìm kiếm | Một phím kèm Ctrl, Alt hoặc Win | Win + Space |
+| Chọn theo nhãn, Bật / tắt Hyper, Cuộn lên, Cuộn xuống | Một phím sau Caps, không kèm phím bổ trợ | F, H, ↑, ↓ |
+
+- Phím dùng được: chữ A–Z, số 0–9, bốn mũi tên, Space và F1–F12.
+- **Esc** hủy lần đổi, **Backspace** trả dòng đang chọn về mặc định, nút **Mặc định** trả tất cả.
+- Bốn phím sau Caps không được trùng nhau. Nếu Windows hoặc ứng dụng khác đang giữ phím mở tìm kiếm mới, Keyra giữ phím cũ và báo ở chân bảng.
+- Phím Caps Lock, Esc và Ctrl + Alt + Backspace (tắt Hyper khẩn cấp) không đổi được.
+- Phím được lưu tại `%LOCALAPPDATA%\Keyra\keys.txt`. Khi chạy kèm tệp cấu hình riêng, thay đổi chỉ có hiệu lực trong phiên đó.
+
+Bảng hướng dẫn giữ Caps, menu khay và thông báo của Hint Mode hiển thị theo phím đang dùng. Các phần dưới đây ghi phím mặc định.
 
 ### Bảng phím tắt và cuộn trang
 
@@ -75,7 +92,9 @@ Khi con trỏ là **bàn tay** trên liên kết hoặc tên cuộc trò chuyệ
 
 Trong **PowerShell hoặc Windows Terminal**, đặt con trỏ trong vùng lệnh rồi giữ Caps và vuốt, kể cả khi con trỏ là mũi tên. Cửa sổ console cổ điển cần bật **Properties → Options → QuickEdit Mode** để kéo chọn. Keyra không tự gửi Ctrl + C khi thả Caps.
 
-Thao tác này cũng dùng được với chuột. Nếu ứng dụng dùng con trỏ riêng hoặc không hỗ trợ chọn chữ bằng kéo, hãy dùng chức năng chọn chữ của ứng dụng. Vuốt hai ngón và **Caps + ↑/↓** vẫn cuộn như cũ.
+Ở những chỗ khác trong cửa sổ đang dùng, giữ Caps và vuốt hoạt động như **giữ chuột trái**: chọn vùng ô trong Excel, kéo tệp, kéo thanh trượt hoặc di chuyển cửa sổ. Ngoài vùng chữ, con trỏ phải đi 12 pixel mới bắt đầu kéo để tránh kéo nhầm khi lỡ chạm touchpad. Thả Caps để thả. Nếu bấm phím khác trong lúc đang kéo, Keyra thả ngay tại vị trí hiện tại. Keyra bỏ qua ô mật khẩu và lúc con trỏ đang bị ẩn; hãy di chuyển con trỏ cho hiện lại rồi giữ Caps.
+
+Thao tác này cũng dùng được với chuột. Vuốt hai ngón và **Caps + ↑/↓** vẫn cuộn như cũ.
 
 ### Hint Mode
 

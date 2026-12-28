@@ -86,6 +86,14 @@ pub fn save_hyper(enabled: bool) -> io::Result<()> {
     write_list(data_path("hyper.txt")?, enabled.to_string())
 }
 
+pub fn load_keys() -> Option<String> {
+    fs::read_to_string(data_path("keys.txt").ok()?).ok()
+}
+
+pub fn save_keys(body: String) -> io::Result<()> {
+    write_list(data_path("keys.txt")?, body)
+}
+
 pub fn load() -> io::Result<Vec<Item>> {
     match fs::read_to_string(list_path()?) {
         Ok(data) => Ok(data

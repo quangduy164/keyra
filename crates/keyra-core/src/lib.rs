@@ -3,6 +3,7 @@
 
 pub mod hints;
 pub mod hyper;
+pub mod keys;
 pub mod search;
 
 pub const SCROLL_WAIT_MS: u32 = 220;
@@ -12,12 +13,6 @@ pub const HELP_MS: u32 = 600;
 pub fn scroll_rate(seconds: f64) -> f64 {
     let t = (seconds / 1.8).clamp(0., 1.);
     7.0 + 17.0 * t * t * (3. - 2. * t)
-}
-
-pub enum Shortcut {
-    WinSpace,
-    AltSpace,
-    CtrlAltSpace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

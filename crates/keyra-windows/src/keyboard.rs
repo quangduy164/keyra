@@ -43,6 +43,30 @@ thread_local! {
     static RELAY: Cell<u16> = const { Cell::new(0) };
     static MODE: Cell<Option<u16>> = const { Cell::new(None) };
     static HELD: RefCell<[bool;256]> = const { RefCell::new([false;256]) };
+    // Hints, Hyper toggle, scroll up, scroll down.
+    static KEYS: Cell<[u16; 4]> = const { Cell::new([VK_F, VK_H, VK_UP, VK_DOWN]) };
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn set_keys(keys: [u16; 4]) {
+    KEYS.set(keys);
+}
+
+/// Capture the next chord for the shortcut editor instead of acting on it.
+pub fn record(on: bool) {
+    RECORDING.set(on);
+}
+
+// The rest of the app only knows logical scroll directions.
+fn scroll(vk: u16) -> Option<u16> {
+    let keys = KEYS.get();
+    if vk == keys[2] {
+        Some(VK_UP)
+    } else if vk == keys[3] {
+        Some(VK_DOWN)
+    } else {
+        None
+    }
 }
 
 pub fn enabled() -> bool {
@@ -64,6 +88,7 @@ pub const TOGGLE_HYPER: u32 = WM_APP + 4;
 pub const MODE_EVENT: u32 = WM_APP + 5;
 pub const START_HINTS: u16 = 257;
 pub const CONTROL_EVENT: u32 = WM_APP + 6;
+pub const RECORDED: u32 = WM_APP + 9;
 pub const ARM: u16 = 300;
 pub const DISMISS: u16 = 301;
 
@@ -193,7 +218,8 @@ impl Hook {
 // Windows reserves Win+Space for switching layouts. Only consume the exact
 // chord, including repeats and its matching Space-up even if Win lifts first.
 unsafe extern "system" fn win_space(code: i32, w: usize, l: isize) -> isize {
-    if code == HC_ACTION as i32 {
+    // While a new chord is recorded, the main hook must see Space itself.
+    if code == HC_ACTION as i32 && !RECORDING.get() {
         // SAFETY: WH_KEYBOARD_LL supplies a valid event for HC_ACTION.
         let event = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         if event.vkCode == VK_SPACE as u32 {
@@ -249,19 +275,75 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
                 was
             });
             if captured {
-                if !down && matches!(vk, VK_UP | VK_DOWN) {
-                    control(vk, false);
+                if !down && let Some(direction) = scroll(vk) {
+                    control(direction, false);
                 }
                 return 1;
             }
-            // H remains a valid label after Caps+F, even while Caps is held.
-            if vk == VK_H
+            if RECORDING.get() {
+                if matches!(
+                    vk,
+                    VK_CONTROL
+                        | VK_LCONTROL
+                        | VK_RCONTROL
+                        | VK_SHIFT
+                        | VK_LSHIFT
+                        | VK_RSHIFT
+                        | VK_MENU
+                        | VK_LMENU
+                        | VK_RMENU
+                        | VK_LWIN
+                        | VK_RWIN
+                ) || !down
+                {
+                    return unsafe { CallNextHookEx(null_mut(), code, w, l) };
+                }
+                // Swallow the matching release as well.
+                HELD.with_borrow_mut(|keys| {
+                    if let Some(held) = keys.get_mut(vk as usize) {
+                        *held = true;
+                    }
+                });
+                // Holding Caps out of habit is fine; only the next key counts.
+                if vk != VK_CAPITAL {
+                    let pressed = |keys: &[u16]| {
+                        keys.iter()
+                            .any(|&key| unsafe { GetAsyncKeyState(key.into()) } < 0)
+                    };
+                    use keyra_core::keys::{ALT, CTRL, SHIFT, WIN};
+                    let mut mods = 0;
+                    for (bit, keys) in [
+                        (CTRL, &[VK_CONTROL][..]),
+                        (ALT, &[VK_MENU]),
+                        (SHIFT, &[VK_SHIFT]),
+                        (WIN, &[VK_LWIN, VK_RWIN]),
+                    ] {
+                        if pressed(keys) {
+                            mods |= bit;
+                        }
+                    }
+                    RECORDING.set(false);
+                    if mods & WIN != 0 {
+                        // An unassigned key keeps Start closed when Win lifts.
+                        tap(0xE8);
+                    }
+                    unsafe {
+                        PostMessageW(OWNER.get(), RECORDED, vk as usize, mods as isize);
+                    }
+                }
+                return 1;
+            }
+            let toggle = KEYS.get()[1];
+            // The toggle key remains a valid label after Caps+F, even while Caps is held.
+            if vk == toggle
                 && down
                 && MODE.get().is_none()
                 && (OFF_CAPS.get() || STATE.with_borrow(Hyper::waiting_for_chord))
             {
                 HELD.with_borrow_mut(|keys| {
-                    keys[VK_H as usize] = true;
+                    if let Some(held) = keys.get_mut(toggle as usize) {
+                        *held = true;
+                    }
                     keys[VK_CAPITAL as usize] = true;
                 });
                 if OFF_CAPS.replace(false) && !OWNER.get().is_null() {
@@ -331,7 +413,7 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
             match action {
                 Action::Shortcut => {
                     HELD.with(|s| s.borrow_mut()[vk as usize] = true);
-                    control(vk, true);
+                    control(scroll(vk).unwrap_or(vk), true);
                     return 1;
                 }
                 Action::OpenHints => {
@@ -355,11 +437,14 @@ unsafe extern "system" fn handle(code: i32, w: usize, l: isize) -> isize {
 }
 
 fn binding(vk: u16) -> Key {
-    match vk {
-        VK_F => Key::HintKey,
-        VK_UP | VK_DOWN => Key::Shortcut,
-        VK_CAPITAL => Key::Caps,
-        _ => Key::Other,
+    if vk == VK_CAPITAL {
+        Key::Caps
+    } else if vk == KEYS.get()[0] {
+        Key::HintKey
+    } else if scroll(vk).is_some() {
+        Key::Shortcut
+    } else {
+        Key::Other
     }
 }
 
@@ -569,4 +654,65 @@ fn released_swipe_survives_until_next_press_but_chord_cancels_it() {
     control(DISMISS, false);
     assert!(!second.current());
     assert!(release_point().is_none());
+}
+
+#[test]
+fn rebound_keys_replace_the_defaults_and_recording_takes_one_key() {
+    let stroke = |vk: u16, down| {
+        let data = KBDLLHOOKSTRUCT {
+            vkCode: vk.into(),
+            flags: if down { 0 } else { LLKHF_UP },
+            ..Default::default()
+        };
+        unsafe { handle(HC_ACTION as i32, 0, std::ptr::from_ref(&data) as isize) }
+    };
+    let posted = |message| {
+        let mut msg = MSG::default();
+        let mut keys = Vec::new();
+        while unsafe { PeekMessageW(&mut msg, null_mut(), message, message, PM_REMOVE) } != 0 {
+            keys.push(msg.wParam as u16);
+        }
+        keys
+    };
+    set_enabled(true);
+    set_keys([VK_G, VK_J, VK_K, VK_L]);
+    stroke(VK_CAPITAL, true);
+    posted(CONTROL_EVENT);
+    // Former defaults are ordinary keys again.
+    for old in [VK_F, VK_H, VK_UP] {
+        assert_eq!(stroke(old, true), 0);
+        stroke(old, false);
+    }
+    assert!(posted(TOGGLE_HYPER).is_empty());
+    assert_eq!(stroke(VK_K, true), 1);
+    assert_eq!(stroke(VK_K, false), 1);
+    assert_eq!(stroke(VK_L, true), 1);
+    assert_eq!(stroke(VK_L, false), 1);
+    let scrolls: Vec<_> = posted(CONTROL_EVENT)
+        .into_iter()
+        .filter(|key| matches!(*key, VK_UP | VK_DOWN))
+        .collect();
+    assert_eq!(scrolls, [VK_UP, VK_UP, VK_DOWN, VK_DOWN]);
+    assert_eq!(stroke(VK_G, true), 1);
+    assert_eq!(MODE.get(), Some(START_HINTS));
+    mode(None);
+    stroke(VK_G, false);
+    stroke(VK_CAPITAL, false);
+    assert_eq!(stroke(VK_CAPITAL, true), 1);
+    assert_eq!(stroke(VK_J, true), 1);
+    assert_eq!(posted(TOGGLE_HYPER).len(), 1);
+    stroke(VK_J, false);
+    stroke(VK_CAPITAL, false);
+
+    record(true);
+    posted(RECORDED);
+    assert_eq!(stroke(VK_CAPITAL, true), 1);
+    assert!(RECORDING.get());
+    assert_eq!(stroke(VK_K, true), 1);
+    assert!(!RECORDING.get());
+    assert_eq!(posted(RECORDED), [VK_K]);
+    assert_eq!(stroke(VK_K, false), 1);
+    assert_eq!(stroke(VK_CAPITAL, false), 1);
+    posted(CONTROL_EVENT);
+    set_enabled(false);
 }

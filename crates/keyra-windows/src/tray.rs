@@ -80,11 +80,11 @@ impl Tray {
     }
 
     pub fn update(&mut self, active: bool) {
-        let tip = wide(if active {
-            "Keyra · Hyper bật · Caps + H"
-        } else {
-            "Keyra · Hyper tắt · Caps + H"
-        });
+        let tip = wide(&format!(
+            "Keyra · Hyper {} · {}",
+            if active { "bật" } else { "tắt" },
+            crate::bindings::label(crate::bindings::Slot::Toggle)
+        ));
         self.0.szTip[..tip.len()].copy_from_slice(&tip);
         // The executable bundles multi-size icons: 1 = app/active, 2 = inactive.
         // Shell copies the selected frame, so release our non-shared handle.

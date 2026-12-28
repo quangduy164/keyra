@@ -19,6 +19,9 @@ enum Target {
     Native,
     Terminal(std::sync::mpsc::Receiver<bool>),
     Hand,
+    // Anything else in the foreground window acts as a held left button:
+    // cells, files, sliders and window frames.
+    Free,
     Selecting(std::sync::mpsc::Sender<POINT>, POINT),
 }
 
@@ -30,8 +33,23 @@ fn conflicting_input() -> bool {
     .any(|&key| unsafe { GetAsyncKeyState(key.into()) < 0 })
 }
 
-fn moved(a: POINT, b: POINT) -> bool {
-    a.x.abs_diff(b.x).max(a.y.abs_diff(b.y)) >= keyra_core::DRAG_PIXELS
+// Outside text a stray touch must not pick up a file or a tab.
+const FREE_DRAG_PIXELS: u32 = 12;
+
+fn moved(a: POINT, b: POINT, limit: u32) -> bool {
+    a.x.abs_diff(b.x).max(a.y.abs_diff(b.y)) >= limit
+}
+
+fn edit_class(name: &str) -> bool {
+    matches!(
+        name,
+        "edit" | "richedit" | "richedit20a" | "richedit20w" | "richedit50w"
+    ) || name.starts_with("windowsforms10.edit.")
+}
+
+fn password(control: HWND) -> bool {
+    edit_class(&class_name(control))
+        && unsafe { GetWindowLongW(control, GWL_STYLE) } & ES_PASSWORD != 0
 }
 
 fn class_name(control: HWND) -> String {
@@ -61,10 +79,7 @@ fn text_target(control: HWND, info: &CURSORINFO) -> bool {
         return false;
     }
     unsafe {
-        let edit = matches!(
-            name.as_str(),
-            "edit" | "richedit" | "richedit20a" | "richedit20w" | "richedit50w"
-        ) || name.starts_with("windowsforms10.edit.");
+        let edit = edit_class(&name);
         if edit && GetWindowLongW(control, GWL_STYLE) & ES_PASSWORD != 0 {
             return false;
         }
@@ -142,6 +157,8 @@ impl Drag {
                 && in_client(control, info.ptScreenPos)
             {
                 Target::Hand
+            } else if info.flags == CURSOR_SHOWING && !password(control) {
+                Target::Free
             } else {
                 return None;
             };
@@ -165,6 +182,11 @@ impl Drag {
                 && GetPhysicalCursorPos(&mut p) != 0)
                 .then_some(p)
         }
+    }
+
+    // Text and links delay the early hint scan in favour of an emerging swipe.
+    pub fn over_text(&self) -> bool {
+        !matches!(self.target, Target::Free)
     }
 
     pub fn over_link(&self) -> bool {
@@ -215,7 +237,9 @@ impl Drag {
                 ];
                 self.held = unsafe { SendInput(3, events.as_ptr(), size_of::<INPUT>() as i32) } < 2;
             }
-        } else if matches!(self.target, Target::Selecting(..) | Target::Hand) || !moved(end, now) {
+        } else if matches!(self.target, Target::Selecting(..) | Target::Hand)
+            || !moved(end, now, keyra_core::DRAG_PIXELS)
+        {
             // A short gesture may end before the first frame. Do not replay
             // a delayed native press if the user has already moved away.
             let _ = self.update_at(scanner, end);
@@ -245,7 +269,12 @@ impl Drag {
                     _ => return None,
                 }
             }
-            if moved(self.origin, p) {
+            let limit = if matches!(self.target, Target::Free) {
+                FREE_DRAG_PIXELS
+            } else {
+                keyra_core::DRAG_PIXELS
+            };
+            if moved(self.origin, p, limit) {
                 if unsafe { WindowFromPoint(self.origin) } != self.control {
                     return None;
                 }

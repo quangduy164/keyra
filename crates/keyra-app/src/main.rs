@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use keyra_core::{Menu, Shortcut};
+use keyra_core::{
+    Menu,
+    keys::{Bindings, Chord, Slot},
+};
 use serde::Deserialize;
 
 const DEFAULTS: &str = include_str!("../../../config/default.toml");
@@ -18,14 +21,13 @@ struct Config {
     commands: Vec<String>,
 }
 
-fn parse(text: &str) -> Result<(Shortcut, Menu, bool), String> {
+fn parse(text: &str) -> Result<(Chord, Menu, bool), String> {
     let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
-    let shortcut = match config.shortcut.as_str() {
-        "Win+Space" => Shortcut::WinSpace,
-        "Alt+Space" => Shortcut::AltSpace,
-        "Ctrl+Alt+Space" => Shortcut::CtrlAltSpace,
-        other => return Err(format!("Unsupported shortcut: {other}")),
-    };
+    let unsupported = || format!("Unsupported shortcut: {}", config.shortcut);
+    let shortcut = Chord::parse(&config.shortcut).ok_or_else(unsupported)?;
+    Bindings::default()
+        .set(Slot::Launcher, shortcut)
+        .map_err(|_| unsupported())?;
     Ok((shortcut, Menu::from_names(&config.commands)?, config.hyper))
 }
 
@@ -70,7 +72,7 @@ mod tests {
     #[test]
     fn shipped_config_is_usable() {
         let (shortcut, menu, hyper) = parse(DEFAULTS).unwrap();
-        assert!(matches!(shortcut, Shortcut::WinSpace));
+        assert_eq!(shortcut.to_string(), "Win+Space");
         assert!(!hyper);
         assert!(parse(&format!("{DEFAULTS}\nextended_shortcuts = true")).is_ok());
         assert_eq!(menu.items(), &[keyra_core::Command::Quit]);
@@ -79,6 +81,8 @@ mod tests {
     #[test]
     fn fails_on_typos_instead_of_registering_an_unexpected_key() {
         assert!(parse(&DEFAULTS.replace("Win+Space", "Win+Spce")).is_err());
+        assert!(parse(&DEFAULTS.replace("Win+Space", "Space")).is_err());
+        assert!(parse(&DEFAULTS.replace("Win+Space", "Ctrl+Alt+K")).is_ok());
         assert!(parse(&format!("{DEFAULTS}\nextra = true")).is_err());
     }
 }

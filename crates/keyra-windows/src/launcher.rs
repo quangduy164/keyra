@@ -27,9 +27,12 @@ use windows_sys::{
 mod actions;
 mod canvas;
 mod input;
+#[cfg(test)]
+mod memory;
 mod model;
 mod picker;
 mod render;
+mod settings;
 #[cfg(test)]
 mod tests;
 use picker::pick;
@@ -95,6 +98,9 @@ struct Model {
     files_only: bool,
     hover: Option<usize>,
     hot: usize,
+    settings: bool,
+    key_row: usize,
+    recording: bool,
 }
 thread_local! {static MODEL:RefCell<Model>=RefCell::default();}
 pub struct Launcher {
@@ -105,7 +111,9 @@ pub struct Launcher {
     font: HFONT,
     layout_width: i32,
     layout_height: Cell<i32>,
-    file_mode: Cell<bool>,
+    // 0 search, 1 files, 2 shortcuts.
+    mode: Cell<u8>,
+    key_change: RefCell<Option<crate::bindings::Bindings>>,
     previous: HWND,
     search: Search,
     buttons: [HWND; 2 + ROWS],
@@ -198,7 +206,8 @@ impl Launcher {
                 font: null_mut(),
                 layout_width: 0,
                 layout_height: Cell::default(),
-                file_mode: Cell::default(),
+                mode: Cell::default(),
+                key_change: RefCell::default(),
                 search,
                 buttons,
             })
@@ -221,6 +230,11 @@ impl Launcher {
             return;
         }
         self.search.inspect(Vec::new());
+        crate::keyboard::record(false);
+        MODEL.with_borrow_mut(|m| {
+            m.settings = false;
+            m.recording = false;
+        });
         unsafe {
             let restore = GetForegroundWindow() == self.hwnd;
             ShowWindow(self.hwnd, SW_HIDE);
@@ -243,7 +257,7 @@ impl Launcher {
             KillTimer(self.hwnd, IDLE_TIMER);
             self.previous = GetForegroundWindow();
             let r = info.rcWork;
-            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.previous).max(96) as i32;
+            let dpi = Overlay::dpi();
             let width = (WIDTH * dpi / 96)
                 .min(r.right - r.left)
                 .min((r.bottom - r.top) * WIDTH / HEIGHT);
@@ -263,6 +277,8 @@ impl Launcher {
             self.resize_controls(width);
             MODEL.with_borrow_mut(|m| {
                 m.files_only = false;
+                m.settings = false;
+                m.recording = false;
                 m.hover = None;
                 m.hot = 0;
                 m.states.clear();
@@ -328,7 +344,7 @@ impl Launcher {
         }
     }
     fn refresh_rows(&self) {
-        let (files_only, footer) = MODEL.with_borrow_mut(|m| {
+        let (mode, footer) = MODEL.with_borrow_mut(|m| {
             let visible = &m.rows[m.top..(m.top + ROWS).min(m.rows.len())];
             if visible != m.inspecting {
                 let missing: Vec<_> = visible
@@ -347,10 +363,13 @@ impl Launcher {
                 m.inspecting = visible.to_vec();
                 self.search.inspect(visible.to_vec());
             }
-            (m.files_only, m.footer_y())
+            (
+                if m.settings { 2 } else { m.files_only as u8 },
+                m.footer_y(),
+            )
         });
         unsafe {
-            let old_mode = self.file_mode.replace(files_only);
+            let old_mode = self.mode.replace(mode);
             let width = self.layout_width;
             if width == 0 {
                 return;
@@ -385,10 +404,10 @@ impl Launcher {
                     }
                 }
             }
-            if old_mode != files_only || old_height == 0 {
+            if old_mode != mode || old_height == 0 {
                 MoveWindow(
                     self.buttons[0],
-                    s(if files_only { 14 } else { 470 }),
+                    s(if mode != 0 { 14 } else { 470 }),
                     s(13),
                     s(32),
                     s(32),
@@ -398,19 +417,18 @@ impl Launcher {
                     self.edit,
                     s(55),
                     s(18),
-                    s(if files_only { 330 } else { 400 }),
+                    // The shortcut screen keeps focus here but shows a title.
+                    s([400, 330, 0][mode as usize]),
                     s(28),
                     1,
                 );
                 InvalidateRect(self.edit, null(), 1);
                 InvalidateRect(self.buttons[0], null(), 0);
-                ShowWindow(
-                    self.buttons[1],
-                    if files_only { SW_SHOWNA } else { SW_HIDE },
-                );
+                ShowWindow(self.buttons[1], if mode != 0 { SW_SHOWNA } else { SW_HIDE });
+                InvalidateRect(self.buttons[1], null(), 0);
                 SetWindowTextW(
                     self.buttons[0],
-                    if files_only {
+                    if mode != 0 {
                         w!("‹ Tất cả")
                     } else {
                         w!("Quản lý tệp")

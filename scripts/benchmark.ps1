@@ -1,6 +1,7 @@
 param(
     [ValidateRange(5, 300)][int]$Seconds = 15,
     [switch]$Rank,
+    [switch]$Memory,
     [switch]$Launcher,
     [long]$Window = 0,
     [switch]$CheckGestures,
@@ -43,7 +44,7 @@ if (!$SkipIdle) {
     } | Format-List
 }
 
-if ($Rank -or $Launcher -or $Window -or $CheckGestures) {
+if ($Memory -or $Rank -or $Launcher -or $Window -or $CheckGestures) {
     Push-Location -LiteralPath (Split-Path $PSScriptRoot)
     try {
         $artifacts = cargo test --locked --release -p keyra-windows --lib --no-run --message-format=json
@@ -58,6 +59,7 @@ function Measure-KeyraTest([string]$Name) {
     & $testExe $Name --ignored --nocapture --test-threads=1
     if ($LASTEXITCODE -ne 0) { throw "Failed: $Name" }
 }
+if ($Memory) { Measure-KeyraTest bench_launcher_memory }
 if ($Rank) { Measure-KeyraTest bench_launcher_rank }
 if ($Launcher) { Measure-KeyraTest bench_launcher_ui }
 if ($Window) {

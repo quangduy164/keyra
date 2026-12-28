@@ -9,6 +9,8 @@ Keyra dùng chung Rust Core cho Windows và Ubuntu. Windows dùng Win32, Ubuntu 
 | Bật hoặc tắt Hyper | Caps + H | Caps + H |
 | Chọn nhãn / cuộn | Caps + F / Caps + ↑↓ | Caps + F / Caps + ↑↓ |
 | Bôi đen, không tự copy | Giữ Caps và vuốt | Giữ Caps và vuốt |
+| Đổi phím tắt | Màn Phím tắt trong launcher | Chưa có giao diện |
+| Kéo như giữ chuột trái (ô Excel, tệp, thanh trượt) | Giữ Caps và vuốt ngoài vùng chữ | Chưa hỗ trợ |
 
 ## Chạy trên Windows x64
 
@@ -29,7 +31,7 @@ Mặc định chỉ tìm ứng dụng trong AppsFolder của Windows. Có thể 
 [Hướng dẫn cài đặt, cập nhật và kiểm thử Ubuntu](linux/README.md). Đóng gói trên Ubuntu bằng `sh linux/build-deb.sh`. Từ thư mục chứa gói amd64:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview8_amd64.deb
+sudo apt install ./keyra-ubuntu24.04_amd64.deb
 keyra prepare
 ```
 

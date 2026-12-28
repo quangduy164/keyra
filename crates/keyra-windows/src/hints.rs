@@ -488,7 +488,10 @@ impl Hints {
             self.overlay.display(vec![(
                 s.width / 2,
                 s.height - 84,
-                format!("{message} · Nhấn Caps + F để quét lại"),
+                format!(
+                    "{message} · Nhấn {} để quét lại",
+                    crate::bindings::label(crate::bindings::Slot::Hints)
+                ),
                 BadgeKind::Message,
             )]);
         } else {

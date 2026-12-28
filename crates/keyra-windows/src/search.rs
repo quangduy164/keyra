@@ -22,7 +22,7 @@ mod tests;
 mod workers;
 use catalog::apps;
 use storage::data_path;
-pub use storage::{HistoryWriter, file, load, load_hyper, save, save_hyper};
+pub use storage::{HistoryWriter, file, load, load_hyper, load_keys, save, save_hyper, save_keys};
 
 #[derive(Debug, PartialEq)]
 pub enum LookupError {

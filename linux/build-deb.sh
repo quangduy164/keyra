@@ -29,4 +29,4 @@ Depends: gnome-shell (>= 46), gnome-shell (<< 47), libgtk-4-1 (>= 4.6), libglib2
 Description: Keyboard navigation and launcher for GNOME Shell 46
  Search applications and files, select controls and scroll with Caps Lock.
 EOF
-dpkg-deb --root-owner-group --build "$stage" ../target/keyra-ubuntu24.04-preview8_$arch.deb
+dpkg-deb --root-owner-group --build "$stage" ../target/keyra-ubuntu24.04_$arch.deb

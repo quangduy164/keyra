@@ -11,7 +11,7 @@ GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 ```
 
 - **keyra-app**: điểm khởi động, đọc TOML bằng Serde, kiểm tra phím tắt, báo lỗi cấu hình trước khi đăng ký với hệ điều hành.
-- **keyra-core**: lệnh, nhãn, xếp hạng, bí danh, lịch sử, ngưỡng kéo và tốc độ cuộn. Không gọi Win32, đọc file hoặc tạo tiến trình. Có thể kiểm thử độc lập.
+- **keyra-core**: lệnh, phím tắt đổi được (`keys.rs`: tên phím, mặc định, kiểm tra trùng), nhãn, xếp hạng, bí danh, lịch sử, ngưỡng kéo và tốc độ cuộn. Không gọi Win32, đọc file hoặc tạo tiến trình. Có thể kiểm thử độc lập.
 - **keyra-windows**: sở hữu cửa sổ ẩn, menu và hotkey trên cùng một thread. Giới hạn unsafe ở biên Win32. Dùng windows-sys thuộc dự án windows-rs.
 
 - **keyra-linux**: một tệp thực thi Rust cho CLI, launcher GTK4 (gtk-rs) và tiến trình quét AT-SPI. Launcher gọi trực tiếp keyra-core. GNOME Shell giữ phím, con trỏ và kích hoạt cửa sổ; worker AT-SPI kiểm tra điểm trước khi vẽ nhãn và trước khi nhấp. Cấu hình riêng dùng GSettings và XKB.
@@ -45,6 +45,7 @@ GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 | Enter mở nhầm | launcher/input.rs → actions.rs | search/workers.rs → app_window.rs hoặc documents.rs |
 | Không thấy ứng dụng hay mất lịch sử | search/catalog.rs | search/storage.rs |
 | Thiếu nhãn / bấm sai | hints.rs → automation.rs | automation/scanner.rs → visibility.rs |
+| Đổi phím không có tác dụng | keyra-core/keys.rs → keyra-windows/bindings.rs | keyboard.rs (bảng phím và chế độ ghi), launcher/settings.rs, lib.rs (đăng ký lại hotkey) |
 | Mất chữ đầu | keyboard.rs → drag.rs | automation/selection.rs cho liên kết và dò terminal |
 | Cuộn sai vùng | scroll.rs | scroll/discovery.rs → delivery.rs |
 | GTK mở sai mục | keyra-linux/launcher.rs → launcher/actions.rs | catalog.rs và linux/gnome/launcher.js |

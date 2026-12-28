@@ -365,3 +365,99 @@ fn launcher_keeps_rows_after_modal() {
         assert_eq!(sample(), before, "keyboard focus cues covered the rows");
     }
 }
+
+#[test]
+#[ignore = "desktop fixture: drives the shortcut screen and renders it to BGRA"]
+fn shortcut_screen_records_validates_and_renders() {
+    use crate::bindings::{self, Bindings, Slot};
+    use windows_sys::Win32::UI::HiDpi::*;
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    bindings::init(Bindings::default(), Bindings::default());
+    let mut app = Launcher::new().unwrap();
+    app.resize_controls(650);
+    app.settings(true);
+    assert!(MODEL.with_borrow(|m| m.rows.is_empty() && m.settings));
+    let snapshot = |app: &Launcher, name: &str| unsafe {
+        let (width, height) = (650, 340 * 650 / WIDTH);
+        let dc = CreateCompatibleDC(null_mut());
+        let mut bits = null_mut();
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        assert!(!bits.is_null());
+        let old = SelectObject(dc, bitmap);
+        SendMessageW(
+            app.hwnd,
+            WM_PRINT,
+            dc as usize,
+            (PRF_CLIENT | PRF_CHILDREN) as isize,
+        );
+        GdiFlush();
+        let data = std::slice::from_raw_parts(bits.cast::<u8>(), (width * height * 4) as usize);
+        if let Some(dir) = std::env::var_os("KEYRA_PREVIEW_DIR") {
+            std::fs::write(Path::new(&dir).join(format!("{name}-650.bgra")), data).unwrap();
+        }
+        // The selected row is painted, and the window is tall enough for five.
+        let pixel = |x: i32, y: i32| {
+            let i = ((y * 650 / WIDTH * width + x * 650 / WIDTH) * 4) as usize;
+            data[i..i + 3].to_vec()
+        };
+        let rows: Vec<_> = (0..5).map(|i| pixel(300, LIST_Y + i * ROW_H + 4)).collect();
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        rows
+    };
+    let rows = snapshot(&app, "keys");
+    assert_eq!(rows[0], [255, 245, 240]);
+    assert_eq!(rows[4], [255, 255, 255]);
+
+    // Hints may not take the toggle key; the row keeps waiting for a fix.
+    app.record(Some(1));
+    app.recorded(VK_H, 0);
+    assert!(app.take_keys().is_none());
+    assert!(MODEL.with_borrow(|m| m.recording && m.error.is_some()));
+    app.recorded(VK_RETURN, 0);
+    app.recorded(VK_F5, keyra_core::keys::CTRL);
+    assert!(app.take_keys().is_none());
+    let rows = snapshot(&app, "keys-recording");
+    assert_eq!(rows[1], [255, 245, 240]);
+    app.recorded(VK_G, 0);
+    let next = app.take_keys().expect("free key accepted");
+    assert_eq!(next.label(Slot::Hints), "Caps + G");
+    bindings::store(next);
+    app.keys_applied(None);
+    assert!(MODEL.with_borrow(|m| !m.recording && m.error.is_none()));
+
+    // The launcher needs a modifier, and Esc leaves the row untouched.
+    app.record(Some(0));
+    app.recorded(VK_K, 0);
+    assert!(app.take_keys().is_none());
+    app.recorded(VK_K, keyra_core::keys::CTRL | keyra_core::keys::ALT);
+    let next = app.take_keys().unwrap();
+    assert_eq!(next.label(Slot::Launcher), "Ctrl + Alt + K");
+    app.keys_applied(Some("Phím này đang được Windows hoặc ứng dụng khác dùng."));
+    assert_eq!(bindings::label(Slot::Launcher), "Win + Space");
+    app.record(Some(2));
+    app.recorded(VK_ESCAPE, 0);
+    assert!(app.take_keys().is_none() && MODEL.with_borrow(|m| !m.recording));
+
+    // Backspace restores one row, the button restores all.
+    app.record(Some(1));
+    app.recorded(VK_BACK, 0);
+    assert_eq!(app.take_keys().unwrap(), Bindings::default());
+    app.reset_keys(true);
+    assert_eq!(app.take_keys().unwrap(), Bindings::default());
+    app.hide();
+}

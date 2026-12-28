@@ -10,16 +10,18 @@ Bản thử nghiệm 8 có năm thao tác:
 | Caps + ↑/↓ | Cuộn trang, giữ để tăng tốc. |
 | Caps + H | Bật hoặc tắt Hyper. |
 
-## Cập nhật từ Preview 7
+## Cập nhật
 
 Chạy `keyra disable` trước khi cài gói mới, sau đó làm theo các bước bên dưới. Đăng xuất để GNOME nạp lại mã tiện ích.
+
+Nếu đã cài cùng phiên bản, thay lệnh cài đặt bên dưới bằng `sudo apt install --reinstall ./keyra-ubuntu24.04_amd64.deb`.
 
 ## Cài lần đầu
 
 Dùng Ubuntu Desktop 24.04 amd64, GNOME Shell 46, phiên Wayland. Mở Terminal tại thư mục chứa gói:
 
 ```sh
-sudo apt install ./keyra-ubuntu24.04-preview8_amd64.deb
+sudo apt install ./keyra-ubuntu24.04_amd64.deb
 keyra prepare
 ```
 

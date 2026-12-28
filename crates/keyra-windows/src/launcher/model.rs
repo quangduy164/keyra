@@ -2,6 +2,9 @@ use super::*;
 
 impl Model {
     pub(super) fn footer_y(&self) -> i32 {
+        if self.settings {
+            return LIST_Y + settings::KEY_ROWS as i32 * ROW_H;
+        }
         let rows = if self.rows.is_empty() {
             2
         } else {
@@ -11,6 +14,13 @@ impl Model {
     }
 
     pub(super) fn filter(&mut self, reset: bool) {
+        if self.settings {
+            // Nothing to rank, inspect or load icons for.
+            self.rows.clear();
+            self.selected = 0;
+            self.top = 0;
+            return;
+        }
         let old = if reset {
             None
         } else {

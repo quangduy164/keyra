@@ -2,6 +2,12 @@
 
 ## Chưa phát hành
 
+- Windows: thêm màn **Phím tắt** trong launcher để đổi phím mở tìm kiếm và bốn phím sau Caps. Phím được lưu trong `keys.txt`; bảng hướng dẫn, menu khay và thông báo hiển thị theo phím đang dùng. Xem [hướng dẫn](docs/windows.md).
+
+- Windows: giữ Caps + vuốt ngoài vùng chữ hoạt động như giữ chuột trái (ô Excel, tệp, thanh trượt), bắt đầu sau 12 pixel. Vùng chữ, liên kết và Terminal giữ nguyên.
+
+- Windows: thêm [bài đo RAM 500 lượt](docs/benchmark-windows.md) qua `scripts/benchmark.ps1 -SkipIdle -Memory`.
+
 - Windows: dùng Direct2D và DirectWrite cho tìm kiếm và quản lý tệp. Icon trong suốt, nút Gỡ theo dòng và phím tắt gọn hơn. Xem [quy tắc và ảnh mẫu](design.md).
 
 - Windows và Ubuntu Preview 8: Caps + F giữ nhãn khi quét nền, cập nhật vị trí theo định danh UI Automation hoặc AT-SPI. Hủy mã đang gõ nếu nhóm mục tương ứng thay đổi.

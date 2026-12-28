@@ -106,6 +106,18 @@ impl Overlay {
         }
     }
 
+    // The foreground window can be absent, e.g. right after the tray menu
+    // closes. The monitor always exists, and it is where we draw.
+    pub fn dpi() -> i32 {
+        use windows_sys::Win32::UI::HiDpi::*;
+        unsafe {
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let (mut x, mut y) = (96, 96);
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            x.max(96) as i32
+        }
+    }
+
     fn create(kind: usize) -> Option<Self> {
         // SAFETY: all handles stay on this message thread. No activation or
         // hit testing: the underlying app keeps focus throughout selection.
@@ -119,8 +131,7 @@ impl Overlay {
                 height: r.bottom - r.top,
             };
             if kind == 2 {
-                let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(GetForegroundWindow())
-                    .max(96) as i32;
+                let dpi = Self::dpi();
                 let (base, panel_height) = panel_size();
                 let width = (base * dpi / 96).min(info.rcWork.right - info.rcWork.left - 16);
                 let height = panel_height * width / base;
@@ -270,20 +281,32 @@ fn panel_paint(dc: HDC, r: Region) {
         };
         rounded(dc, rect(0, 0, width, height), scale(16), BG, BORDER);
         text("Giữ Caps", rect(20, 8, 150, 30), FG, DT_LEFT);
+        let keys = crate::bindings::get();
+        let cap = |slot| keys.get(slot).key.symbol();
+        use crate::bindings::Slot;
         text(
-            "Caps + H   Bật/tắt Hyper",
+            &format!("{}   Bật/tắt Hyper", keys.label(Slot::Toggle)),
             rect(186, 8, 242, 30),
             MUTED,
             DT_RIGHT,
         );
-        for (x, key, label) in [(20, "F", "Chọn theo nhãn"), (240, "↑  ↓", "Cuộn trang")] {
-            let bounds = rect(x, 45, 48, 24);
+        for (x, key, label) in [
+            (20, cap(Slot::Hints), "Chọn theo nhãn"),
+            (
+                240,
+                format!("{}  {}", cap(Slot::ScrollUp), cap(Slot::ScrollDown)),
+                "Cuộn trang",
+            ),
+        ] {
+            // Longer names such as Space widen the key cap, not the row.
+            let w = 48.max(16 + 9 * key.chars().count() as i32);
+            let bounds = rect(x, 45, w, 24);
             rounded(dc, bounds, scale(5), KEY, BORDER);
-            text(key, bounds, ACCENT, DT_CENTER);
-            text(label, rect(x + 58, 45, 142, 24), FG, DT_LEFT);
+            text(&key, bounds, ACCENT, DT_CENTER);
+            text(label, rect(x + w + 10, 45, 190 - w, 24), FG, DT_LEFT);
         }
         text(
-            "Vuốt trên chữ để bôi đen",
+            "Vuốt để bôi đen hoặc kéo như giữ chuột trái",
             rect(20, 78, 408, 32),
             MUTED,
             DT_LEFT,

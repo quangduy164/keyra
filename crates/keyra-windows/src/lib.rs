@@ -2,6 +2,7 @@
 #![cfg(windows)]
 mod app_window;
 mod automation;
+mod bindings;
 mod controls;
 mod diagnostics;
 mod documents;
@@ -30,12 +31,14 @@ use windows_sys::{
     core::w,
 };
 
-pub use keyra_core::Shortcut;
+pub use keyra_core::keys::Chord;
+use keyra_core::keys::{self, Bindings, Slot};
 
 const HOTKEY: i32 = 1;
 const STOP: i32 = 2;
 const TOGGLE: usize = 100;
 const HINTS: usize = 102;
+const KEYS: usize = 103;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -74,28 +77,22 @@ impl Drop for Instance {
 
 struct Popup {
     owner: HWND,
+    chord: Chord,
     launcher_hook: Option<keyboard::Hook>,
 }
 
 impl Drop for Popup {
     fn drop(&mut self) {
-        // SAFETY: the popup owns both handles on this thread. Destroying
-        // the window also releases any hotkey registered to it.
+        // SAFETY: the popup owns both handles on this thread.
         unsafe {
-            self.launcher_hook = None;
-            UnregisterHotKey(self.owner, HOTKEY);
+            self.release();
             DestroyWindow(self.owner);
         }
     }
 }
 
 impl Popup {
-    fn new(shortcut: Shortcut) -> Result<Self, String> {
-        let mods = match shortcut {
-            Shortcut::WinSpace => MOD_WIN,
-            Shortcut::AltSpace => MOD_ALT,
-            Shortcut::CtrlAltSpace => MOD_CONTROL | MOD_ALT,
-        };
+    fn new(chord: Chord) -> Result<Self, String> {
         // SAFETY: STATIC is a predefined class. This hidden top-level window
         // owns the popup and receives tray events.
         unsafe {
@@ -119,26 +116,71 @@ impl Popup {
             let mut popup = Self {
                 launcher_hook: None,
                 owner,
+                chord,
             };
-            let keys = if mods == MOD_WIN {
-                VK_F13..=VK_F24
-            } else {
-                VK_SPACE..=VK_SPACE
-            };
-            let Some(key) = keys
-                .rev()
-                .find(|&vk| RegisterHotKey(owner, HOTKEY, mods | MOD_NOREPEAT, vk.into()) != 0)
-            else {
-                return Err(format!(
-                    "Cannot register shortcut. Check for conflicts or another Keyra instance: {}",
-                    io::Error::last_os_error()
-                ));
-            };
-            if mods == MOD_WIN {
-                popup.launcher_hook = Some(keyboard::Hook::launcher(key)?);
-            }
+            popup.register(chord)?;
             Ok(popup)
         }
+    }
+
+    fn release(&mut self) {
+        self.launcher_hook = None;
+        // SAFETY: unregistering an absent hotkey only fails.
+        unsafe {
+            UnregisterHotKey(self.owner, HOTKEY);
+        }
+    }
+
+    fn register(&mut self, chord: Chord) -> Result<(), String> {
+        // Windows reserves Win+Space. A hook relays that exact chord through
+        // an unused function key; every other chord is a plain hotkey.
+        let relay = chord.mods == keys::WIN && chord.key == keys::Key::Space;
+        let mut mods = MOD_NOREPEAT;
+        for (bit, flag) in [
+            (keys::CTRL, MOD_CONTROL),
+            (keys::ALT, MOD_ALT),
+            (keys::SHIFT, MOD_SHIFT),
+            (keys::WIN, MOD_WIN),
+        ] {
+            if chord.mods & bit != 0 {
+                mods |= flag;
+            }
+        }
+        let codes = if relay {
+            VK_F13..=VK_F24
+        } else {
+            let code = bindings::vk(chord.key);
+            code..=code
+        };
+        let owner = self.owner;
+        let Some(code) = codes
+            .rev()
+            .find(|&vk| unsafe { RegisterHotKey(owner, HOTKEY, mods, vk.into()) } != 0)
+        else {
+            return Err(format!(
+                "Cannot register shortcut. Check for conflicts or another Keyra instance: {}",
+                io::Error::last_os_error()
+            ));
+        };
+        if relay {
+            self.launcher_hook = Some(keyboard::Hook::launcher(code)?);
+        }
+        Ok(())
+    }
+
+    // Keep the previous chord working if another program owns the new one.
+    fn bind(&mut self, chord: Chord) -> Result<(), String> {
+        if chord == self.chord {
+            return Ok(());
+        }
+        self.release();
+        if let Err(error) = self.register(chord) {
+            self.release();
+            self.register(self.chord)?;
+            return Err(error);
+        }
+        self.chord = chord;
+        Ok(())
     }
 }
 
@@ -187,7 +229,22 @@ impl Session {
     }
 }
 
-pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Result<(), String> {
+// Apply an edit from the shortcut screen: hotkey first, then the Caps layer.
+fn apply_keys(launcher: &mut launcher::Launcher, popup: &mut Popup, remember: bool) -> bool {
+    let Some(next) = launcher.take_keys() else {
+        return false;
+    };
+    if popup.bind(next.get(Slot::Launcher)).is_err() {
+        launcher.keys_applied(Some("Phím này đang được Windows hoặc ứng dụng khác dùng."));
+        return false;
+    }
+    let saved = !remember || search::save_keys(next.serialize()).is_ok();
+    bindings::store(next);
+    launcher.keys_applied((!saved).then_some("Đã đổi phím nhưng không lưu được."));
+    true
+}
+
+pub fn run(shortcut: Chord, menu: &Menu, hyper: bool, remember: bool) -> Result<(), String> {
     diagnostics::init();
     let Some(_instance) = Instance::acquire()? else {
         return Ok(());
@@ -197,7 +254,29 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Resu
         use windows_sys::Win32::UI::HiDpi::*;
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let popup = Popup::new(shortcut)?;
+    let mut defaults = Bindings::default();
+    defaults
+        .set(Slot::Launcher, shortcut)
+        .map_err(|_| format!("Unsupported shortcut: {shortcut}"))?;
+    let mut saved = match search::load_keys() {
+        Some(text) if remember => Bindings::parse(&text, &defaults),
+        _ => defaults.clone(),
+    };
+    let mut popup = match Popup::new(saved.get(Slot::Launcher)) {
+        Ok(popup) => popup,
+        Err(_) if saved.get(Slot::Launcher) != shortcut => {
+            let popup = Popup::new(shortcut)?;
+            report_error(&format!(
+                "Không đăng ký được {}. Keyra tạm dùng {}.",
+                saved.label(Slot::Launcher),
+                defaults.label(Slot::Launcher)
+            ));
+            let _ = saved.set(Slot::Launcher, shortcut);
+            popup
+        }
+        Err(error) => return Err(error),
+    };
+    bindings::init(defaults, saved);
     let mut launcher = launcher::Launcher::new()?;
     let _keyboard = keyboard::Hook::install(popup.owner)?;
     let mut session = Session {
@@ -238,9 +317,19 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Resu
             }
         }
         if launcher.process(&msg) {
+            if apply_keys(&mut launcher, &mut popup, remember) {
+                session.tray.update(keyboard::enabled());
+            }
             continue;
         }
         if msg.hwnd == popup.owner {
+            if msg.message == keyboard::RECORDED {
+                launcher.recorded(msg.wParam as u16, msg.lParam as u8);
+                if apply_keys(&mut launcher, &mut popup, remember) {
+                    session.tray.update(keyboard::enabled());
+                }
+                continue;
+            }
             if msg.message == hints::MISSED {
                 if keyboard::enabled()
                     && hints.is_none()
@@ -331,6 +420,10 @@ pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Resu
             unsafe {
                 PostMessageW(popup.owner, keyboard::MODE_EVENT, START_HINTS as usize, 0);
             }
+            continue;
+        }
+        if selected == KEYS {
+            launcher.open_settings();
             continue;
         }
         if selected == TOGGLE {

@@ -213,3 +213,80 @@ fn native_caps_swipe() {
         }
     }
 }
+
+#[test]
+#[ignore = "interactive: moves the pointer and holds the left button over a temporary window"]
+fn free_drag_needs_a_longer_swipe() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::{Win32::UI::HiDpi::*, core::w};
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mut saved = POINT::default();
+        assert_ne!(GetPhysicalCursorPos(&mut saved), 0);
+        let target = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("BUTTON"),
+            w!("Drag fixture"),
+            WS_POPUP,
+            300,
+            300,
+            320,
+            200,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!target.is_null());
+        struct Restore(HWND, POINT);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                unsafe {
+                    DestroyWindow(self.0);
+                    SetPhysicalCursorPos(self.1.x, self.1.y);
+                }
+            }
+        }
+        let _restore = Restore(target, saved);
+        ShowWindow(target, SW_SHOW);
+        SetForegroundWindow(target);
+        let pump = || {
+            let mut msg = MSG::default();
+            for _ in 0..10 {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let down = || GetAsyncKeyState(VK_LBUTTON.into()) < 0;
+        let from = POINT { x: 360, y: 380 };
+        assert_ne!(SetPhysicalCursorPos(from.x, from.y), 0);
+        pump();
+        assert_eq!(
+            GetForegroundWindow(),
+            target,
+            "focus unavailable; rerun on an idle desktop"
+        );
+        assert_eq!(WindowFromPoint(from), target);
+        let id = keyboard::simulate_caps(true);
+        let mut scanner = crate::hints::Scanner::default();
+        let mut drag = Drag::arm(&mut scanner, id).expect("plain window should accept drag");
+        assert!(matches!(drag.target, Target::Free));
+        // Enough for text, too short for anything that could be picked up.
+        assert_ne!(SetPhysicalCursorPos(from.x + 8, from.y), 0);
+        pump();
+        assert_eq!(drag.update(&mut scanner), Some(false));
+        assert!(!down());
+        assert_ne!(SetPhysicalCursorPos(from.x + 20, from.y), 0);
+        pump();
+        assert_eq!(drag.update(&mut scanner), Some(true));
+        pump();
+        assert!(down());
+        keyboard::simulate_caps(false);
+        drag.finish(&mut scanner);
+        drop(drag);
+        pump();
+        assert!(!down());
+    }
+}

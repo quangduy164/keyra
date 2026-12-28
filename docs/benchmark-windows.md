@@ -6,6 +6,7 @@ Chạy tại thư mục dự án với đúng một Keyra đang hoạt động. 
 
 ```powershell
 .\scripts\benchmark.ps1 -Seconds 15
+.\scripts\benchmark.ps1 -SkipIdle -Memory
 .\scripts\benchmark.ps1 -Rank -Launcher
 .\scripts\benchmark.ps1 -SkipIdle -CheckGestures
 .\scripts\benchmark.ps1 -Window $hwnd -Paint -Scroll
@@ -110,3 +111,32 @@ cargo test --release --locked -p keyra-windows bench_enter_lookup -- --ignored -
 - Nhãn: 2 lượt làm nóng rồi 20 mẫu mỗi trường hợp. Chrome, cùng cửa sổ, 116 nhãn gồm 1 vùng cuộn. Loại lượt đổi cửa sổ hoặc thay đổi số nhãn. Mỗi vòng bỏ cache cũ, cho phép quét trước trong lần giữ Caps hiện tại. Đồng hồ bắt đầu khi xử lý F và dừng sau UpdateWindow, không tính bàn phím vật lý, thời gian giữ trước F hay trình tổng hợp màn hình. Bấm liền chưa cải thiện rõ và P95 tăng nhẹ.
 - Enter: 2 lượt làm nóng rồi 30 mẫu mỗi loại. Mục giả không có cửa sổ khớp, dừng trước khi khởi chạy. Tổng thời gian gồm cả chờ worker. Độ trễ dò tệp còn phụ thuộc các trình soạn thảo đang mở. Không suy ra ứng dụng khởi động nhanh hơn.
 - Kiểm tra riêng: mở [trang thử thông báo](../crates/keyra-windows/tests/notification.html) trong Chrome, để trang không bị che, đặt lại KEYRA_BENCH_HWND, chạy `cargo test --release --locked -p keyra-windows verify_notification -- --ignored --nocapture`. Kiểm tra danh tính nút phía trên và nút ngoài thông báo, kể cả khi hai nút trùng tâm. Không nhấp vào nút nào.
+
+## RAM của launcher · 500 lượt
+
+Dùng `.\scripts\benchmark.ps1 -SkipIdle -Memory` trên Windows 11 x64 có desktop. Mỗi lần chạy tạo tiến trình test release riêng, nạp danh mục ứng dụng hệ thống, thay lịch sử xếp hạng bằng lịch sử rỗng và dùng 100 tệp TXT giả. Không mở ứng dụng, không ghi lịch sử. Cố định tỷ lệ 125%; hiện cửa sổ thử ngoài màn hình, không lấy focus. Mỗi lượt vẽ ba trạng thái qua WM_PRINT (mặc định, tìm chữ c, danh sách tệp), ẩn cửa sổ và xử lý hàng đợi. Bỏ 20 lượt đầu khi tính thời gian, đo 480 lượt còn lại. Đây là chi phí cả chu kỳ thử, không phải thời gian nhấn phím tới khung hình đầu.
+
+Sau 500 lượt, bơm sự kiện 16 giây để timer 15 giây thật chạy. Cuối cùng mô phỏng thêm 20 lượt dọn cache bằng sự kiện timer trực tiếp, chờ 40 ms mỗi lần; phần này là thử áp lực, chưa đợi các luồng Windows nghỉ hẳn. Không so trực tiếp số đo của tiến trình thử với toàn bộ Keyra đang chạy có hook, khay hệ thống, Caps + F và bộ cuộn.
+
+- `privateWS`: RAM riêng đang cư trú từ PROCESS_MEMORY_COUNTERS_EX2; `commit`: bộ nhớ cam kết riêng; `WS`: RAM đang cư trú gồm cả trang dùng chung. Đơn vị MiB, không cộng ba cột.
+- `threads` tính cả nhóm luồng hệ thống trong tiến trình. `handles`, `GDI`, `USER` là số tài nguyên tại thời điểm lấy mẫu. So sánh nhiều lượt theo thứ tự đảo chiều và không chạy build đồng thời.
+
+### Kết quả thử nghiệm giảm RAM (đã hoàn tác)
+
+Keyra giữ cách triển khai A để ưu tiên độ mượt. B chỉ dùng để so sánh trong bảng dưới đây.
+
+Windows x64, 189 ứng dụng. A là bản trước (có cùng bài đo), B là bản dùng font nhúng không sao chép, kết thúc luồng catalog sau khi đọc và chỉ tạo luồng ghi khi cần. Ba lần chạy mỗi bản theo thứ tự A/B/B/A/A/B. Bỏ riêng thử nghiệm tách hai đích vẽ vì không giảm RAM đáng kể. Dấu / trong mỗi ô ngăn cách ba lần chạy; cột cuối là trung vị của ba lần.
+
+| Chỉ số | A | B | Trung vị A → B |
+|---|---|---|---|
+| RAM riêng lượt 500 (MiB) | 11,39 / 11,76 / 11,46 | 10,37 / 10,82 / 10,44 | 11,46 → 10,44 |
+| RAM riêng sau nghỉ (MiB) | 8,68 / 8,87 / 9,04 | 7,00 / 7,88 / 7,49 | 8,87 → 7,49 |
+| Commit sau nghỉ (MiB) | 13,15 / 13,41 / 15,54 | 11,33 / 12,41 / 12,68 | 13,41 → 12,41 |
+| Luồng sau nạp danh mục | 11 / 11 / 11 | 9 / 9 / 9 | 11 → 9 |
+| Luồng sau nghỉ | 37 / 38 / 34 | 34 / 34 / 37 | 37 → 34 |
+| GDI lượt 500 | 45 / 45 / 45 | 45 / 45 / 45 | 45 → 45 |
+| RAM riêng sau 20 lần ép dọn (MiB) | 9,78 / 9,96 / 11,58 | 11,04 / 10,92 / 11,07 | 9,96 → 11,04 |
+| P50 mỗi chu kỳ (ms) | 23,36 / 18,03 / 38,40 | 28,51 / 18,39 / 19,07 | 23,36 → 19,07 |
+| P95 mỗi chu kỳ (ms) | 33,17 / 31,37 / 51,26 | 50,33 / 39,04 / 47,84 | 33,17 → 47,84 |
+
+RAM riêng giảm ở cả ba cặp sau 500 lượt và sau nghỉ. Khi ép dọn liên tục, trung vị lại cao hơn. Thời gian dao động, P95 xấu hơn ở hai trong ba cặp; chưa thể kết luận launcher nhanh hơn. Không thấy GDI tăng theo số lượt từ 20 đến 500. Bài thử ngắn không loại trừ rò rỉ dài hạn; không dùng các số trên làm mức RAM của toàn ứng dụng.

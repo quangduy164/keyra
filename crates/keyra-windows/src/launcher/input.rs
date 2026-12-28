@@ -29,7 +29,12 @@ impl Launcher {
             };
             ScreenToClient(self.hwnd, &mut pos);
             let y = pos.y * WIDTH / self.layout_width - LIST_Y;
-            let hover = (y >= 0 && y < ROW_H * ROWS as i32 && (hit == self.hwnd || hot >= REMOVE))
+            let rows = if MODEL.with_borrow(|m| m.settings) {
+                settings::KEY_ROWS
+            } else {
+                ROWS
+            };
+            let hover = (y >= 0 && y < ROW_H * rows as i32 && (hit == self.hwnd || hot >= REMOVE))
                 .then_some((y / ROW_H) as usize);
             let changed = MODEL.with_borrow_mut(|m| {
                 if (m.hover, m.hot) == (hover, hot) {
@@ -66,7 +71,15 @@ impl Launcher {
                         GetClientRect(self.hwnd, &mut r);
                     }
                     let y = (msg.lParam >> 16) as i32 * WIDTH / r.right.max(1);
-                    if (LIST_Y..LIST_Y + ROW_H * ROWS as i32).contains(&y) {
+                    if MODEL.with_borrow(|m| m.settings) {
+                        let row = (y - LIST_Y).div_euclid(ROW_H);
+                        if (0..settings::KEY_ROWS as i32).contains(&row) {
+                            unsafe {
+                                SetFocus(self.edit);
+                            }
+                            self.record(Some(row as usize));
+                        }
+                    } else if (LIST_Y..LIST_Y + ROW_H * ROWS as i32).contains(&y) {
                         MODEL.with_borrow_mut(|m| {
                             let index = m.top + ((y - LIST_Y) / ROW_H) as usize;
                             if index < m.rows.len() {
@@ -161,7 +174,11 @@ impl Launcher {
                 RESULTS => {
                     let visible = self.visible();
                     MODEL.with_borrow_mut(|m| {
-                        while let Ok(update) = self.search.results.try_recv() {
+                        while let Ok(mut update) = self.search.results.try_recv() {
+                            // An empty update reports a failed refresh.
+                            if !update.is_empty() {
+                                update.push(settings::entry());
+                            }
                             m.catalog(update, visible);
                         }
                     });
@@ -188,6 +205,11 @@ impl Launcher {
         }
         if msg.hwnd != self.edit && !self.buttons.contains(&msg.hwnd) {
             return false;
+        }
+        let settings = MODEL.with_borrow(|m| m.settings);
+        // The hidden field keeps focus on the shortcut screen; never type in it.
+        if settings && msg.hwnd == self.edit && msg.message == WM_CHAR {
+            return true;
         }
         if msg.message == WM_MOUSEWHEEL {
             MODEL.with_borrow_mut(|m| m.step(((msg.wParam >> 16) as i16) < 0));
@@ -217,7 +239,9 @@ impl Launcher {
         if msg.message == WM_KEYDOWN && msg.wParam as u16 == VK_RETURN {
             if msg.lParam & (1 << 30) == 0 {
                 let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
-                if msg.hwnd == self.edit {
+                if msg.hwnd == self.edit && settings {
+                    self.record(None);
+                } else if msg.hwnd == self.edit {
                     self.open(ctrl);
                 } else if !ctrl {
                     self.action(unsafe { GetDlgCtrlID(msg.hwnd) } as usize);
@@ -236,6 +260,8 @@ impl Launcher {
             let vk = msg.wParam as u16;
             match vk {
                 VK_ESCAPE => self.hide(),
+                VK_UP | VK_DOWN if settings => self.settings_step(vk == VK_DOWN),
+                VK_BACK if settings => self.reset_keys(false),
                 VK_UP | VK_DOWN => {
                     self.sync_edit();
                     MODEL.with_borrow_mut(|m| {
@@ -245,7 +271,7 @@ impl Launcher {
                     });
                     self.redraw();
                 }
-                _ => return false,
+                _ => return settings,
             }
             return true;
         }

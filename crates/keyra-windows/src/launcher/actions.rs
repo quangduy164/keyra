@@ -6,7 +6,10 @@ impl Launcher {
         unsafe {
             SetFocus(self.edit);
         }
+        let settings = MODEL.with_borrow(|m| m.settings);
         match id {
+            FILES if settings => self.settings(false),
+            ADD if settings => self.reset_keys(true),
             FILES => {
                 MODEL.with_borrow_mut(|m| m.files_only = !m.files_only);
                 unsafe {
@@ -129,6 +132,10 @@ impl Launcher {
         else {
             return;
         };
+        if item.target == settings::KEYS_TARGET {
+            self.settings(true);
+            return;
+        }
         if new_window {
             self.cancel_lookup();
             self.launch_item(item, &query, true);

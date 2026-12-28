@@ -2,6 +2,8 @@
 
 Keyra ưu tiên bàn phím. Khi bảng tìm kiếm mở, người dùng có thể gõ ngay, nhìn thấy dòng đang chọn và biết phím Enter sẽ làm gì. Các thao tác quản lý tệp nằm ở một màn riêng.
 
+Ưu tiên phản hồi phím và độ mượt khi mở, lọc và chuyển màn. Khi tối ưu RAM, so sánh cả trung vị và P95 trên cùng dữ liệu; nếu P95 tăng, giữ bản ổn định cho đến khi xác minh được nguyên nhân.
+
 ## Launcher Windows · tìm kiếm và quản lý tệp
 
 ![Tìm kiếm ở 125%](docs/keyra-windows.png)
@@ -23,6 +25,17 @@ Keyra ưu tiên bàn phím. Khi bảng tìm kiếm mở, người dùng có th�
 - Tab → Enter từ ô tìm kiếm mở Quản lý tệp. Nút × chỉ hiện trên dòng chọn, dòng dưới chuột hoặc khi nút có tiêu điểm. Vùng bấm 30 × 30, chỉ đỏ khi trỏ vào hoặc nhấn. Nút Gỡ xóa đường dẫn và điểm sử dụng trong Keyra, giữ tệp trên đĩa. Luôn tô nền ngoài góc bo theo **màu thực của dòng**.
 - Chưa có tệp: gợi ý **+ Thêm tệp**. Không khớp: gợi ý đổi từ khóa. Nếu cập nhật ứng dụng lỗi, giữ danh sách cũ.
 
+## Màn Phím tắt
+
+![Phím tắt ở 125%](docs/keyra-keys.png)
+
+Dùng chung khung và đầu bảng với Quản lý tệp: quay lại bên trái, tiêu đề 14 SemiBold tại x = 56, nút **Mặc định** bên phải. Năm dòng cố định, bước 46, cao tổng 340. Tên chức năng bên trái từ x = 24, phím đang dùng trong ô xám bo 6 căn phải tại x = 496; ô của dòng chọn màu trắng.
+
+- Enter hoặc nhấp vào dòng chuyển ô phím thành **Nhấn phím mới…** màu điểm nhấn. Ô nhập ẩn (rộng 0) giữ tiêu điểm để ↑/↓, Tab và Esc hoạt động như các màn khác.
+- Lỗi (trùng phím, thiếu phím bổ trợ, phím chưa hỗ trợ, phím bị chiếm) hiện màu đỏ ở chân bảng và dòng vẫn chờ phím khác. Không dùng hộp thoại.
+- Chân bảng: trái ghi ↑ ↓ Chọn và Backspace Mặc định, phải ghi **Đổi phím · Enter**. Khi đang ghi phím: Esc Hủy.
+- Khi thêm chức năng đổi phím được, thêm một `Slot` trong `keyra-core/src/keys.rs`; số dòng và chiều cao tự theo `Slot::ALL`.
+
 ## Logo Keyra
 
 ![Logo Keyra khi bật và tắt Hyper](docs/keyra-logo.png)
@@ -43,7 +56,7 @@ Trong menu, dùng H để bật/tắt Hyper, F để chọn theo nhãn và Q đ�
 
 ![Bảng hướng dẫn Caps mặc định](docs/keyra-panel.png)
 
-Sau 600 ms giữ riêng Caps, hiện bảng 448 × 122 ở 96 DPI gần cạnh dưới vùng làm việc, không chiếm focus. Góc phải ghi Caps + H để bật/tắt Hyper. Hai cột hiển thị F để chọn theo nhãn và ↑ ↓ để cuộn. Dòng cuối hướng dẫn vuốt trên chữ để bôi đen. Thả Caps hoặc bắt đầu thao tác để ẩn.
+Sau 600 ms giữ riêng Caps, hiện bảng 448 × 122 ở 96 DPI gần cạnh dưới vùng làm việc, không chiếm focus. Góc phải ghi Caps + H để bật/tắt Hyper. Hai cột hiển thị F để chọn theo nhãn và ↑ ↓ để cuộn. Dòng cuối hướng dẫn vuốt để bôi đen hoặc kéo như giữ chuột trái. Thả Caps hoặc bắt đầu thao tác để ẩn.
 
 ## Nhãn và thông báo
 
