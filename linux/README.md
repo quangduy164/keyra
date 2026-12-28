@@ -62,3 +62,5 @@ node linux/test_drag.mjs
 ```
 
 Kiểm tra thêm trên GNOME 46 với touchpad thật, đặc biệt là đổi bộ gõ, bật lại Hyper và thao tác khi màn hình bị khóa.
+
+Trong mã nguồn, `crates/keyra-linux/src/launcher.rs` dựng giao diện, `launcher/actions.rs` xử lý phím và mở mục, `launcher/tests.rs` kiểm tra quản lý tệp và chuyển cửa sổ. Xem `docs/benchmark-linux.md` trong repo để đo độ trễ trên Wayland.

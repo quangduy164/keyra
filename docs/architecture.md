@@ -20,7 +20,7 @@ GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 
 1. App tạo Menu từ danh sách tên lệnh hợp lệ. Quit luôn ở cuối.
 2. Popup đăng ký RegisterHotKey với MOD_NOREPEAT. GetMessageW chờ sự kiện thay vì liên tục kiểm tra bàn phím.
-3. WM_HOTKEY bật/tắt cửa sổ launcher.rs. Ô EDIT nhận văn bản qua TranslateMessage. search.rs dùng luồng COM riêng để lấy AppsFolder. Lọc trong RAM theo tên ứng dụng và danh sách tệp do người dùng chọn, lưu riêng trong LocalAppData. Khi nhấn Enter, worker keyra-documents dò cửa sổ theo đường dẫn hoặc AppUserModelID trước khi trả kết quả về launcher. Ctrl + Enter bỏ qua worker. Đổi truy vấn hoặc đóng bảng hủy kết quả cũ. Biểu tượng K mở TrackPopupMenu.
+3. WM_HOTKEY bật/tắt cửa sổ launcher.rs. Ô EDIT nhận văn bản qua TranslateMessage. search.rs dùng luồng COM riêng để lấy AppsFolder. Lọc trong RAM theo tên ứng dụng và danh sách tệp do người dùng chọn, lưu riêng trong LocalAppData. Khi nhấn Enter, keyra-app-lookup dò cửa sổ ứng dụng. Với tệp, keyra-status dùng lại danh sách tab đã quét trong 1,5 giây, kiểm tra lại PID, cửa sổ và đường dẫn đầy đủ trước khi chọn tab. Nếu không khớp thì quét lại. Đóng launcher sẽ bỏ bộ nhớ đệm. Ctrl + Enter bỏ qua worker. Đổi truy vấn hoặc đóng bảng hủy kết quả cũ. Biểu tượng K mở TrackPopupMenu.
 4. Lệnh được ánh xạ sang chương trình trong Windows. Quit kết thúc vòng lặp; Drop giải phóng menu, hotkey và cửa sổ.
 
 ## Mở rộng theo tính năng
@@ -34,15 +34,29 @@ GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 - Hint: một worker COM MTA xử lý cả quét trước khi bảng hướng dẫn hiện và Caps + F. Worker giữ tối đa một bộ nhãn để dùng lại trong 1,5 giây theo HWND, PID, kích thước, vị trí, màn hình và phiên bản giao diện. Phím điều hướng, cuộn và sự kiện Windows về đổi cửa sổ hoặc bố cục làm mất hiệu lực bộ nhãn. Từng phiên có channel riêng và thông báo READY. Timer 100 ms dùng cho trạng thái chờ, kiểm tra cửa sổ và dự phòng. Khi quét, worker loại các điểm bị cửa sổ khác che và dùng vai trò ARIA cùng quan hệ cha con để giữ nút của lớp thông báo trước khi loại điểm trùng. Khi chọn nhãn vàng, worker di chuyển chuột, chờ giao diện phản hồi rồi kiểm tra cửa sổ và mục dưới con trỏ trước khi nhấp trái một lần. Mỗi cạnh được phép lệch tối đa 2 pixel nếu điểm đích vẫn nằm trong mục. Với điều khiển có HWND riêng, kiểm tra trực tiếp HWND và kích thước; với mục ảo, kiểm tra quan hệ trong cây UI Automation. Không đọc nội dung ô nhập.
 - Cuộn trang: pacing.rs bật bộ hẹn giờ độ phân giải cao khi đang cuộn (16 ms) hoặc theo dõi kéo chọn chữ (8 ms trong 160 ms đầu, 20 ms khi chờ lâu, 32 ms khi Windows đang kéo). Vòng lặp chờ đồng thời timer và thông điệp Windows; khi nghỉ quay lại GetMessageW. Tốc độ dựa trên thời gian thực, giới hạn phần bù khi máy bận và giữ phần lẻ giữa các bước.
 - Smart Scroll: scroll.rs lưu vùng ghim theo HWND và PID trong RAM. Worker COM MTA nhận delta qua hàng đợi có giới hạn, ưu tiên thanh cuộn Win32 trực tiếp, nếu cần thì tìm ScrollPattern qua UI Automation. Chọn theo ghim, focus rồi kích thước và vị trí vùng. Điều khiển native nhận WM_MOUSEWHEEL, vùng ảo dùng ScrollPattern. Khi đổi cửa sổ, không chuyển phần còn lại của lượt cuộn sang cửa sổ mới.
-- Launcher GPUI: tách đăng ký hotkey và thực thi khỏi Popup, chuyển sự kiện cho UI qua kênh. GPUI sở hữu vòng lặp UI; không chạy hai vòng lặp blocking trên cùng thread. Chỉ đưa Nucleo vào khi có danh sách tìm kiếm.
-- Clipboard, SQLite và workflow là các bước sau. Chỉ tách crate khi có logic và ranh giới kiểm thử riêng.
+## Tìm code theo lỗi
+
+Đường dẫn tương đối với `crates/<crate>/src/`. Tệp cùng tên với thư mục là đầu vào của module.
+
+| Hiện tượng | Bắt đầu từ | Theo tiếp |
+| --- | --- | --- |
+| Sai kết quả trên cả hai hệ | keyra-core/search.rs: chuẩn hóa, lập chỉ mục | search/aliases.rs, ranking.rs (Nucleo), history.rs |
+| Sai hàng hoặc icon Windows | keyra-windows/launcher.rs: cửa sổ, DPI | launcher/model.rs, render.rs, picker.rs |
+| Enter mở nhầm | launcher/input.rs → actions.rs | search/workers.rs → app_window.rs hoặc documents.rs |
+| Không thấy ứng dụng hay mất lịch sử | search/catalog.rs | search/storage.rs |
+| Thiếu nhãn / bấm sai | hints.rs → automation.rs | automation/scanner.rs → visibility.rs |
+| Mất chữ đầu | keyboard.rs → drag.rs | automation/selection.rs cho liên kết và dò terminal |
+| Cuộn sai vùng | scroll.rs | scroll/discovery.rs → delivery.rs |
+| GTK mở sai mục | keyra-linux/launcher.rs → launcher/actions.rs | catalog.rs và linux/gnome/launcher.js |
+
+Phân biệt kết quả tìm cửa sổ: `Ok(Some(hwnd))` chuyển cửa sổ, `Ok(None)` cho phép mở ứng dụng, `Err` báo lỗi và dừng. Không biến lỗi COM thành lệnh mở mới. Nếu người dùng đổi truy vấn, bỏ phản hồi cũ trước khi xử lý.
 
 ## Kiểm tra thủ công trước phát hành
 
-Giữ riêng Caps trên con trỏ chữ I của cửa sổ hiện tại sẽ kích hoạt drag.rs. Với ConsoleWindowClass, Keyra chỉ nhận điểm trong vùng nội dung. Khi Windows Terminal không hiện con trỏ chữ I, worker UI Automation kiểm tra TermControl tại điểm bắt đầu; kết quả chỉ có hiệu lực trong lần giữ Caps đó. Khi dịch ít nhất 5 pixel, SendInput phát lại vị trí ban đầu, nhấn trái và di chuyển đến điểm mới theo tọa độ toàn màn hình ảo. Khi thả Caps hoặc dùng phím khác, DISMISS kết thúc thao tác kéo. Drop nhả nút trái và giữ nguyên vùng chọn. Không cần hook chuột.
+Hook ghi cửa sổ, loại con trỏ và tọa độ ở lần nhấn Caps đầu tiên, trước khi gửi ARM. Windows có thể gọi hook với DPI mặc định của tiến trình. Khi lấy tọa độ, hook tạm dùng Per-Monitor V2 như luồng xử lý kéo rồi khôi phục ngữ cảnh cũ. Nếu trộn hai hệ tọa độ, ở 125% điểm đầu có thể chỉ bằng 80% vị trí thực, khiến thao tác kéo bắt đầu ngay cả khi chưa vuốt. drag.rs dùng điểm đó để tính ngưỡng vuốt. Keyra giữ nguyên điểm nhấn Caps, để ứng dụng tự xác định vị trí chữ như kéo chuột trái. Với ConsoleWindowClass, Keyra chỉ nhận điểm trong vùng nội dung. Khi Windows Terminal không hiện con trỏ chữ I, worker UI Automation kiểm tra TermControl tại điểm bắt đầu; kết quả chỉ có hiệu lực trong lần giữ Caps đó. Khi dịch ít nhất 5 pixel, SendInput gửi tọa độ vật lý đã lưu khi nhấn Caps cùng cờ nhấn trái trong một sự kiện. Sự kiện thứ hai kéo đến vị trí hiện tại trên màn hình ảo. Khi thả Caps hoặc dùng phím khác, DISMISS kết thúc thao tác kéo. Drop nhả nút trái và giữ nguyên vùng chọn. Không cần hook chuột.
 
-Với IDC_HAND trên chữ bấm được, worker dùng TextPattern.RangeFromPoint ở điểm đầu và điểm hiện tại, rồi gọi Select theo thứ tự hai đầu vùng chữ. Không phát sự kiện chuột nếu ứng dụng không hỗ trợ TextPattern. Mỗi lần vuốt có kênh tọa độ riêng; worker bỏ qua các điểm trung gian khi ứng dụng phản hồi chậm.
+Với IDC_HAND trên chữ bấm được, luồng keyra-text tách khỏi quét nhãn, lấy tọa độ mỗi 16 ms khi vuốt. Luồng này dùng TextPattern.RangeFromPoint ở điểm đầu và điểm hiện tại, rồi gọi Select theo thứ tự hai đầu vùng chữ. Nếu hai đầu trùng vị trí chữ, Keyra không tự mở rộng vùng chọn ra toàn liên kết. Không phát sự kiện chuột nếu ứng dụng không hỗ trợ TextPattern. Mỗi lần vuốt có kênh tọa độ riêng; worker bỏ qua các điểm trung gian khi ứng dụng phản hồi chậm.
 
 Các phím cuộn và bảng hướng dẫn đi qua CONTROL_EVENT. controls.rs quản lý timer theo thời gian giữ Caps và cuộn. Kiểm tra thả Caps trước ↑/↓ có dừng cuộn và dùng lại phím mũi tên bình thường không.
 
-Mở từ cửa sổ đang nhập liệu, nhấn Esc và kiểm tra focus. Mở lại và chọn từng lệnh bằng số. Kiểm tra khi shortcut đã bị chiếm, khi đổi file cấu hình và khi mở lại sau Quit. Kiểm tra DPI 100% và 150% trên máy nhiều màn hình.
+Mở từ cửa sổ đang nhập liệu, nhấn Esc và kiểm tra focus. Với cấu hình mặc định `commands = []` kiểm tra menu H/F/Q. Chỉ kiểm tra phím số khi đã cấu hình thêm lệnh. Kiểm tra khi shortcut đã bị chiếm, khi đổi file cấu hình và khi mở lại sau Quit. Kiểm tra DPI 100% và 150% trên máy nhiều màn hình.

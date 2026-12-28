@@ -1,4 +1,4 @@
-# Keyra · Quy tắc giao diện Windows
+# Keyra · Quy tắc giao diện
 
 Keyra ưu tiên bàn phím. Khi bảng tìm kiếm mở, người dùng có thể gõ ngay, nhìn thấy dòng đang chọn và biết phím Enter sẽ làm gì. Các thao tác quản lý tệp nằm ở một màn riêng.
 
@@ -79,3 +79,7 @@ Khi đổi bố cục, kiểm tra ở 100%, 125%, 150%: không cắt dấu tiế
 ```powershell
 cargo test --release --locked -p keyra-windows bench_launcher_ui -- --ignored --nocapture
 ```
+
+## Ubuntu · GTK4
+
+`crates/keyra-linux/src/launcher.rs` tạo cửa sổ 620 × 452 mặc định; `launcher.css` định nghĩa màu và khoảng cách. Dùng phông hệ thống, nền #f5f6fa, hàng chọn #dbe9ff và chữ #1349a8. Giữ tiêu điểm trong ô tìm kiếm khi dùng phím mũi tên. Nút thêm tệp chỉ xuất hiện trong chế độ quản lý. Thử tên dài, có dấu và tỷ lệ hiển thị lớn trước khi đổi kích thước.

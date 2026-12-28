@@ -1,0 +1,44 @@
+name: Keyra
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+
+  ubuntu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libclang-dev libgtk-4-dev libatspi2.0-dev libxkbcommon-dev libglib2.0-bin gsettings-desktop-schemas at-spi2-core xvfb xauth dbus-daemon
+      - run: cargo clippy -p keyra-linux --locked --all-targets -- -D warnings
+      - run: cargo test --locked -p keyra-core
+      - run: node --check linux/gnome/extension.js
+      - run: node linux/test_drag.mjs
+      - name: Test GTK and AT-SPI
+        env:
+          GSETTINGS_BACKEND: memory
+          GTK_A11Y: atspi
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: dbus-run-session -- xvfb-run -a -s "-screen 0 1024x768x24 -extension GLX" cargo test --locked -p keyra-linux -- --include-ignored
+      - run: sh linux/build-deb.sh

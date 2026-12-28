@@ -21,6 +21,7 @@ pub const READY: u32 = WM_APP + 7;
 pub const MISSED: u32 = WM_APP + 8;
 static REVISION: AtomicUsize = AtomicUsize::new(0);
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
+static TEXT_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn invalidate() {
     REVISION.fetch_add(1, Ordering::Relaxed);
@@ -45,8 +46,15 @@ unsafe extern "system" fn changed(
 #[derive(Default)]
 pub struct Scanner {
     tx: Option<mpsc::SyncSender<automation::Job>>,
+    text_tx: Option<mpsc::SyncSender<automation::Job>>,
     watched: u32,
     hooks: Vec<HWINEVENTHOOK>,
+}
+
+#[derive(Debug, PartialEq)]
+enum QueueError {
+    Busy,
+    Unavailable,
 }
 
 impl Scanner {
@@ -101,7 +109,7 @@ impl Scanner {
             width: r.right - r.left,
             height: r.bottom - r.top,
         };
-        self.submit(unsafe { GetForegroundWindow() }, screen, 0, None);
+        let _ = self.submit(unsafe { GetForegroundWindow() }, screen, 0, None);
     }
     fn submit(
         &mut self,
@@ -109,17 +117,17 @@ impl Scanner {
         screen: crate::overlay::Region,
         owner: usize,
         reply: Option<(Sender<Vec<automation::HintPoint>>, Receiver<usize>)>,
-    ) {
+    ) -> Result<(), QueueError> {
         let window = target as usize;
         let mut pid = 0;
         let Some(bounds) = crate::scroll::bounds(window) else {
-            return;
+            return Err(QueueError::Unavailable);
         };
         unsafe {
             GetWindowThreadProcessId(target, &mut pid);
         }
         if pid == 0 {
-            return;
+            return Err(QueueError::Unavailable);
         }
         self.watch(pid);
         if self.hooks.len() != 4 {
@@ -132,11 +140,11 @@ impl Scanner {
             screen,
             revision: REVISION.load(Ordering::Relaxed),
         };
-        self.enqueue(automation::Job::Scan { view, owner, reply });
+        self.enqueue(automation::Job::Scan { view, owner, reply })
     }
     pub fn select_text(&mut self, window: HWND, origin: POINT) -> Sender<POINT> {
         let (sender, positions) = mpsc::channel();
-        self.enqueue(automation::Job::SelectText {
+        let _ = self.enqueue(automation::Job::SelectText {
             window: window as usize,
             origin,
             positions,
@@ -145,34 +153,50 @@ impl Scanner {
     }
     pub fn terminal(&mut self, point: POINT) -> Receiver<bool> {
         let (reply, result) = mpsc::channel();
-        self.enqueue(automation::Job::Terminal { point, reply });
+        let _ = self.enqueue(automation::Job::Terminal { point, reply });
         result
     }
-    fn enqueue(&mut self, job: automation::Job) {
-        if self.tx.is_none() {
-            // Keep one spare slot for recovery if a provider stops responding.
-            if WORKERS.load(Ordering::Relaxed) >= 2 {
-                return;
+    fn enqueue(&mut self, job: automation::Job) -> Result<(), QueueError> {
+        // A slow accessibility tree must not hold up pointer selection.
+        let (slot, workers, name) = match job {
+            automation::Job::Terminal { .. } | automation::Job::SelectText { .. } => {
+                (&mut self.text_tx, &TEXT_WORKERS, "keyra-text")
             }
-            WORKERS.fetch_add(1, Ordering::Relaxed);
+            _ => (&mut self.tx, &WORKERS, "keyra-uia"),
+        };
+        if slot.is_none() {
+            // Keep one spare slot for recovery if a provider stops responding.
+            if workers.load(Ordering::Relaxed) >= 2 {
+                tracing::warn!(worker = name, "worker limit reached");
+                return Err(QueueError::Busy);
+            }
+            workers.fetch_add(1, Ordering::Relaxed);
             let (tx, jobs) = mpsc::sync_channel(2);
             if std::thread::Builder::new()
-                .name("keyra-uia".into())
+                .name(name.into())
                 .spawn(move || {
                     automation::run(jobs);
-                    WORKERS.fetch_sub(1, Ordering::Relaxed);
+                    workers.fetch_sub(1, Ordering::Relaxed);
                 })
                 .is_err()
             {
-                WORKERS.fetch_sub(1, Ordering::Relaxed);
-                return;
+                workers.fetch_sub(1, Ordering::Relaxed);
+                tracing::warn!(worker = name, "worker spawn failed");
+                return Err(QueueError::Unavailable);
             }
-            self.tx = Some(tx);
+            *slot = Some(tx);
         }
-        if let Some(tx) = &self.tx
-            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(job)
-        {
-            self.tx = None;
+        match slot.as_ref().ok_or(QueueError::Unavailable)?.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(_)) => {
+                tracing::debug!(worker = name, "queue full");
+                Err(QueueError::Busy)
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                *slot = None;
+                tracing::warn!(worker = name, "worker disconnected");
+                Err(QueueError::Unavailable)
+            }
         }
     }
 }
@@ -238,6 +262,7 @@ pub struct Hints {
     prefix: String,
     pending: Pending,
     deadline: Instant,
+    submission: Result<(), QueueError>,
     empty: bool,
     show_loading_at: Option<Instant>,
 }
@@ -254,7 +279,7 @@ impl Hints {
         let screen = overlay.screen();
         let (tx, results) = mpsc::channel();
         let (select, rx) = mpsc::channel();
-        scanner.submit(target, screen, owner as usize, Some((tx, rx)));
+        let submission = scanner.submit(target, screen, owner as usize, Some((tx, rx)));
         if unsafe { SetTimer(owner, TIMER, 100, None) } == 0 {
             return None;
         }
@@ -270,6 +295,7 @@ impl Hints {
             prefix: String::new(),
             pending: Pending::default(),
             deadline: Instant::now() + Duration::from_secs(4),
+            submission,
             empty: false,
             show_loading_at: Some(Instant::now() + Duration::from_millis(90)),
         })
@@ -301,6 +327,7 @@ impl Hints {
         if self.empty {
             return Instant::now() < self.deadline;
         }
+        let mut message = "Không có nhãn";
         let points = match self.results.try_recv() {
             Ok(p) => p,
             Err(mpsc::TryRecvError::Empty) if Instant::now() < self.deadline => {
@@ -317,9 +344,18 @@ impl Hints {
             }
             Err(mpsc::TryRecvError::Empty) => {
                 scanner.tx = None;
+                tracing::warn!("hint scan timed out");
+                message = "Quét quá lâu";
                 vec![]
             }
-            Err(mpsc::TryRecvError::Disconnected) => vec![],
+            Err(mpsc::TryRecvError::Disconnected) => {
+                message = if self.submission == Err(QueueError::Busy) {
+                    "Bộ quét đang bận"
+                } else {
+                    "Không thể quét cửa sổ"
+                };
+                vec![]
+            }
         };
         let s = self.overlay.screen();
         if points.is_empty() {
@@ -328,7 +364,7 @@ impl Hints {
             self.overlay.display(vec![(
                 s.width / 2,
                 s.height - 84,
-                "Không có nhãn · Nhấn Caps + F để quét lại".into(),
+                format!("{message} · Nhấn Caps + F để quét lại"),
                 BadgeKind::Message,
             )]);
         } else {
@@ -435,100 +471,5 @@ impl Drop for Hints {
     }
 }
 
-#[test]
-#[ignore = "interactive: paints hints without clicking; keep the same window in front"]
-fn bench_hint_paint() {
-    use crate::{
-        controls::Controls,
-        keyboard::{ARM, DISMISS},
-    };
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::UI::HiDpi::*;
-    unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let target = std::env::var("KEYRA_BENCH_HWND")
-            .unwrap()
-            .parse::<usize>()
-            .unwrap();
-        let owner = CreateWindowExW(
-            0,
-            windows_sys::core::w!("STATIC"),
-            null(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            null(),
-        );
-        assert!(!owner.is_null());
-        let mut c = Controls::new(owner);
-        let mut msg = MSG::default();
-        for hold in [0, 100] {
-            let mut times = vec![];
-            let mut counts = std::collections::BTreeSet::new();
-            for i in 0..22 {
-                assert_eq!(GetForegroundWindow() as usize, target);
-                invalidate(); // Never time an immediate cache hit.
-                let t = Instant::now();
-                c.event(ARM, true);
-                while t.elapsed().as_millis() < hold {
-                    while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                        if msg.message == WM_TIMER {
-                            c.tick(msg.wParam);
-                        }
-                        DispatchMessageW(&msg);
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                let start = Instant::now();
-                c.event(DISMISS, true);
-                c.hints_requested();
-                let mut view = Hints::open(owner, &c.router, &mut c.scanner).unwrap();
-                while view.badges.is_empty() {
-                    assert!(GetMessageW(&mut msg, null_mut(), 0, 0) > 0);
-                    if msg.message == READY || msg.message == WM_TIMER && msg.wParam == TIMER {
-                        assert!(view.poll(&mut c.scanner, &mut c.router));
-                        assert!(!view.empty);
-                    } else {
-                        DispatchMessageW(&msg);
-                    }
-                }
-                let ms = start.elapsed().as_secs_f64() * 1000.;
-                if i >= 2 {
-                    times.push(ms);
-                    counts.insert((
-                        view.badges.len(),
-                        view.badges.iter().filter(|b| b.3.is_some()).count(),
-                    ));
-                }
-            }
-            times.sort_by(f64::total_cmp);
-            println!(
-                "hold={hold} n=20 paint ms median={:.2} p95={:.2} (total,panes)={counts:?}",
-                (times[9] + times[10]) / 2.,
-                times[18]
-            );
-        }
-        drop(c);
-        DestroyWindow(owner);
-    }
-}
-
-#[test]
-fn early_hint_keys_expire_with_the_view() {
-    let mut pending = Pending::default();
-    pending.push('A');
-    pending.push('S');
-    assert_eq!(pending.take(), "AS");
-    assert!(pending.take().is_empty());
-    pending.push('A');
-    invalidate();
-    assert!(pending.take().is_empty());
-    pending.push('S');
-    pending.since.as_mut().unwrap().0 -= Duration::from_secs(1);
-    assert!(pending.take().is_empty());
-}
+#[cfg(test)]
+mod tests;

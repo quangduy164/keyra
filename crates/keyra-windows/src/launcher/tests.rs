@@ -1,0 +1,175 @@
+use super::*;
+use actions::window_args;
+use picker::picked;
+#[test]
+fn failed_refresh_keeps_selection_and_recovers() {
+    let original = search::file(std::path::Path::new(r"C:\B.txt")).unwrap();
+    let extra = search::file(std::path::Path::new(r"C:\A.txt")).unwrap();
+    let mut model = Model::default();
+    model.catalog(vec![original.clone()], true);
+    model.catalog(vec![], true);
+    assert!(model.catalog_error);
+    assert_eq!(model.rows[0], original);
+    model.catalog(vec![extra, original.clone()], true);
+    assert!(!model.catalog_error);
+    assert_eq!(model.rows[model.selected], original);
+}
+
+#[test]
+fn parses_picker_paths_with_spaces_and_unicode() {
+    let single = picked(&wide("D:\\Đề án\\test data.pdf\0"));
+    assert_eq!(single[0].name, "test data.pdf");
+    let multi = picked(&wide("D:\\Đề án\0test data.pdf\0file hai.md\0"));
+    assert_eq!(multi[0], single[0]);
+    assert_eq!(multi[1].target, "D:\\Đề án\\file hai.md");
+}
+
+#[test]
+fn new_window_preserves_file_argument_and_special_shortcuts() {
+    let file = Path::new(r"C:\Tài liệu\a & b.txt");
+    let cmd = window_args(Path::new(r"C:\VS Code\Code.exe"), None, Some(file)).unwrap();
+    assert!(
+        cmd.get_args()
+            .eq([std::ffi::OsStr::new("--new-window"), file.as_os_str()])
+    );
+    let browser = Path::new(r"C:\Browser\chrome.exe");
+    assert!(window_args(browser, Some("Chrome"), None).is_some());
+    assert!(window_args(browser, Some("Chrome.Profile2"), None).is_none());
+    assert!(window_args(Path::new(r"C:\other.exe"), None, Some(file)).is_none());
+}
+
+#[test]
+#[ignore = "desktop integration: opens a non-activating launcher window"]
+fn catalog_update_preserves_document_request_until_query_changes() {
+    let mut launcher = Launcher::new().unwrap();
+    unsafe {
+        ShowWindow(launcher.hwnd, SW_SHOWNA);
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    launcher.pending.replace(Some(cancelled.clone()));
+    launcher.error("Đang tìm cửa sổ tài liệu…");
+    let refresh = MSG {
+        hwnd: launcher.hwnd,
+        message: RESULTS,
+        ..Default::default()
+    };
+    assert!(launcher.process(&refresh));
+    assert!(!cancelled.load(Ordering::Acquire));
+    assert!(MODEL.with_borrow(|m| m.error.is_some()));
+    launcher.query("other".into());
+    assert!(cancelled.load(Ordering::Acquire));
+    assert!(MODEL.with_borrow(|m| m.error.is_none()));
+}
+
+#[test]
+#[ignore = "interactive: measure Enter until lookup completes, without launching anything"]
+fn bench_enter_lookup() {
+    use std::time::{Duration, Instant};
+    let mut launcher = Launcher::new().unwrap();
+    let apps = launcher
+        .search
+        .results
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let mut app = apps[0].clone();
+    let entry = Arc::make_mut(&mut app);
+    entry.target = r"shell:AppsFolder\Keyra.Nonexistent.Bench".into();
+    entry.executable = None;
+    BENCH_LOOKUP.set(true);
+    launcher.toggle();
+    for item in [
+        app,
+        search::file(Path::new(r"C:\KeyraAbsentBench.txt")).unwrap(),
+    ] {
+        let mut samples = [[0.; 30]; 2];
+        for i in 0..32 {
+            assert_eq!(unsafe { GetForegroundWindow() }, launcher.hwnd);
+            MODEL.with_borrow_mut(|m| {
+                m.rows = vec![item.clone()];
+                m.selected = 0;
+                m.top = 0;
+            });
+            let t = Instant::now();
+            launcher.open(false);
+            let blocked = t.elapsed();
+            while launcher.pending.borrow().is_some() {
+                let mut msg = MSG::default();
+                unsafe {
+                    assert!(GetMessageW(&mut msg, null_mut(), 0, 0) > 0);
+                    if !launcher.process(&msg) {
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            let elapsed = t.elapsed();
+            assert!(elapsed < Duration::from_millis(2500));
+            if i >= 2 {
+                for (times, d) in samples.iter_mut().zip([blocked, elapsed]) {
+                    times[i - 2] = d.as_secs_f64() * 1000.;
+                }
+            }
+        }
+        for (name, mut times) in ["blocked", "lookup"].into_iter().zip(samples) {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "app={} {name} n=30 median={:.3} p95={:.3} ms",
+                item.app,
+                (times[14] + times[15]) / 2.,
+                times[28]
+            );
+        }
+    }
+    launcher.hide();
+}
+
+#[test]
+#[ignore = "release benchmark; shows the launcher on the interactive desktop"]
+fn bench_launcher_ui() {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::UI::HiDpi::*;
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let mut launcher = Launcher::new().unwrap();
+    let apps = launcher
+        .search
+        .results
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert!(!apps.is_empty());
+    MODEL.with_borrow_mut(|m| {
+        m.apps = apps;
+        m.loaded = true;
+    });
+    let mut samples = [[0.; 31]; 3];
+    for i in 0..34 {
+        let start = Instant::now();
+        launcher.toggle();
+        assert!(launcher.visible());
+        unsafe {
+            UpdateWindow(launcher.hwnd);
+        }
+        let open = start.elapsed();
+        let start = Instant::now();
+        unsafe {
+            SetWindowTextW(launcher.edit, w!("c"));
+        }
+        launcher.sync_edit();
+        unsafe {
+            UpdateWindow(launcher.hwnd);
+        }
+        let query = start.elapsed();
+        let start = Instant::now();
+        launcher.hide();
+        let hide = start.elapsed();
+        if i >= 3 {
+            for (sample, time) in samples.iter_mut().zip([open, query, hide]) {
+                sample[i - 3] = time.as_secs_f64() * 1000.;
+            }
+        }
+    }
+    for (name, mut times) in ["open", "query", "hide"].into_iter().zip(samples) {
+        times.sort_by(f64::total_cmp);
+        println!("{name} ms median={:.3} p95={:.3}", times[15], times[29]);
+    }
+}

@@ -1,5 +1,63 @@
 # Keyra Windows: đo phản hồi và kiểm tra lớp che
 
+## Kiểm tra sau khi chia module
+
+Hai binary release, tracing tắt. Chạy `cargo test --release --locked -p keyra-windows --lib bench_launcher_rank -- --ignored --nocapture --test-threads=1` trước và sau, lưu binary thử nghiệm để chạy lần lượt A/B/B/A. Cùng 189 ứng dụng, mỗi truy vấn 101 mẫu × 10 lần. Số kết quả giống nhau cho cả 8 truy vấn ở cả hai kích thước danh sách. Dưới đây là trung vị / P95 (µs mỗi lần xếp hạng) của ba trường hợp:
+
+| Truy vấn | A trước | B sau | B sau | A trước |
+| --- | ---: | ---: | ---: | ---: |
+| ch | 35,58 / 74,88 | 15,86 / 25,91 | 15,84 / 16,45 | 18,10 / 25,84 |
+| vs | 36,29 / 84,77 | 17,27 / 19,61 | 16,97 / 21,03 | 18,74 / 24,83 |
+| report + 1.000 tệp mẫu | 154,17 / 263,26 | 106,86 / 120,67 | 110,42 / 164,99 | 107,06 / 125,56 |
+
+Lượt A đầu dao động nhiều. Chưa đủ bằng chứng kết luận nhanh hơn; không tính thời gian vẽ, tải icon hoặc mở tệp. Với `verify_fixture_tab` trên hai tab trùng tên, khác đường dẫn (30 lượt mỗi bản), kiểm tra và chọn tab từ cache mất 1,836 / 8,807 ms trước, 1,011 / 2,413 ms sau. Cả hai bản từ chối đường dẫn cũ và yêu cầu đã hủy.
+
+## Sau khi tách luồng chọn chữ và lưu tạm danh sách tab
+
+Trên cùng một liên kết Chrome, chạy xen kẽ ABBA trong một binary release. Cả hai trường hợp đều bắt đầu quét nhãn trước 30 ms, bỏ 4 lượt làm nóng, giữ 20 mẫu mỗi trường hợp. Đợi lượt quét kết thúc trước khi sang lượt tiếp theo. Mốc kết thúc là sau khi thử tìm điểm neo, không gọi Select. Đơn vị: trung vị / P95 (ms).
+
+| Thao tác | Chung luồng | Tách luồng |
+| --- | ---: | ---: |
+| Chờ luồng | 123,24 / 164,86 | 0,05 / 0,06 |
+| Chờ và dò điểm neo | 148,54 / 192,93 | 78,37 / 104,46 |
+
+Chạy lại bằng lệnh `bench_selection_queue` bên dưới, với `separate=0` và `separate=1`. Đây là phép thử tranh chấp khi tác vụ quét **đã chạy**, không đo độ trễ toàn thao tác. Trong ứng dụng, trên con trỏ bàn tay, quét trước chờ 50 ms và được hủy nếu bắt đầu vuốt. Nhịp lấy tọa độ 16 ms không đảm bảo số khung hình thực tế. Chrome vẫn mất thời gian trả kết quả ngay cả sau khi tách luồng.
+
+- Quét Chrome có 51 nút, 1 vùng cuộn, 12/12 cặp cùng kết quả: trung vị quét mới 71,98 ms, chờ sau 100 ms quét trước 0,071 ms, cache 0,005 ms. Notepad 14 nút và 1 vùng cuộn: 20,37 / 0,148 / 0,103 ms theo cùng thứ tự. Chưa tính vẽ; không so tỷ lệ tăng tốc với trang 187 nhãn.
+- `verify_fixture_tab`: 30 lượt xác minh rồi chọn tab từ cache trên cửa sổ thử có hai tab cùng tên khác thư mục: trung vị 1,32 ms, P95 3,24 ms. Kiểm tra thêm đường dẫn cũ không khớp và yêu cầu đã hủy. Không so với quét mới 51 tab. `verify_live_status` đã kiểm tra nhận biết khi tạo và gỡ tệp.
+
+## Đo trên bản có chọn chữ bằng con trỏ bàn tay, trước khi tách luồng
+
+Bản Windows tại thời điểm đo trùng SHA-256 với `target/release/keyra.exe` (tiền tố `F43EF72F81D4`). Đo bằng test release, từng bài riêng. Không so trực tiếp với lần đo cũ bên dưới vì trang và số tab khác nhau. Đơn vị ms, P95 lấy theo thứ hạng làm tròn lên.
+
+| Phép đo | Trung vị | P95 | Mẫu |
+| --- | ---: | ---: | --- |
+| Chờ luồng UI Automation khi không quét trước | 0,11 | 0,12 | 20 |
+| Chờ luồng UI Automation khi đã gửi lệnh quét trước 30 ms | 15,72 | 42,13 | 20 |
+| Chờ và dò vùng chữ, không quét trước | 9,99 | 11,82 | 20 |
+| Chờ và dò vùng chữ, có quét trước | 20,15 | 46,00 | 20 |
+| Dò tài liệu đang mở, 4 cửa sổ và 51 tab | 98,22 | 139,80 | 10 tiến trình × 3 lượt |
+| F → vẽ 9 nhãn trên PowerShell, bấm liền | 19,70 | 25,35 | 20 |
+| F → vẽ 9 nhãn trên PowerShell, giữ Caps trước 100 ms | 13,52 | 14,66 | 20 |
+| Xếp hạng ch, 189 ứng dụng + 1.000 tệp mô phỏng | 0,110 | 0,121 | 101 nhóm × 10 lượt |
+| Xếp hạng vs, cùng danh mục | 0,112 | 0,122 | 101 nhóm × 10 lượt |
+
+**Chrome:** bài `bench_hint_scan` cho cùng 184 nút, 3 vùng cuộn, 12/12 cặp kết quả trùng nhau. Sau làm nóng, 11 mẫu mỗi trường hợp: quét mới 112,79 ms, đã quét trước khoảng 90 ms còn chờ 9,58 ms, lấy từ cache 0,004 ms (trung vị, chưa vẽ). Bài vẽ nhãn riêng có thay đổi số mục và có lượt mất điều kiện cửa sổ, không dùng để so sánh. Dò vùng cuộn lần đầu 9,76 ms, trung vị 9 lượt sau 1,04 ms, không tính cuộn nội dung.
+
+**Bôi đen:** đo trên liên kết Chrome khác với trang 187 nhãn. Bản đo cũ so sánh bật và tắt quét trước, chạy xen kẽ ABBA, bỏ 4 lượt đầu. Hai mốc trong hàng đợi kẹp tác vụ SelectText; kênh tọa độ đã đóng nên không gọi Select, không đổi vùng chọn. Đây là chi phí chờ và thử tìm điểm neo, không chứng minh ứng dụng cho chọn chữ. Trước khi đo cần kiểm tra điểm có TextPattern hỗ trợ chọn và giữ nguyên trang. Hai điểm trên một số liên kết thanh bên cách nhau 24 px vẫn trả cùng vị trí chữ; phải kiểm tra riêng độ chính xác, không suy ra từ thời gian.
+
+```powershell
+$env:KEYRA_BENCH_HWND = '<HWND thập phân của cửa sổ phía trước>'
+$env:KEYRA_BENCH_POINT = '<x>,<y>' # tọa độ màn hình vật lý trên chữ của liên kết
+cargo test --release --locked -p keyra-windows --lib bench_selection_queue -- --ignored --nocapture
+cargo test --release --locked -p keyra-windows --lib bench_hint_scan -- --ignored --nocapture
+cargo test --release --locked -p keyra-windows --lib bench_scroll_lookup -- --ignored --nocapture
+cargo test --release --locked -p keyra-windows --lib bench_launcher_rank -- --ignored --nocapture
+cargo test --release --locked -p keyra-windows --lib bench_documents -- --ignored --nocapture
+```
+
+## So sánh trước đây trên trang 116 nhãn
+
 So sánh hai bản release trên cùng máy, cùng mã đo. Các số dưới đây là trung vị / P95 (ms) của một cặp chạy, không phải cam kết trên mọi trang.
 
 | Thao tác | Trước | Sau |

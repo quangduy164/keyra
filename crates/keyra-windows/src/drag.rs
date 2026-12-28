@@ -90,30 +90,38 @@ fn mouse(dw_flags: u32, dx: i32, dy: i32) -> INPUT {
 }
 
 // Use the pixel centre on the whole virtual desktop, including negative origins.
-fn absolute(p: POINT) -> INPUT {
+fn absolute(p: POINT, buttons: u32) -> INPUT {
     let axis = |v: i32, start, size| unsafe {
         let offset = i64::from(v) - i64::from(GetSystemMetrics(start));
         ((offset * 65536 + 32768) / i64::from(GetSystemMetrics(size).max(1))).clamp(0, 65535) as i32
     };
     mouse(
-        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        MOUSEEVENTF_MOVE
+            | MOUSEEVENTF_MOVE_NOCOALESCE
+            | MOUSEEVENTF_ABSOLUTE
+            | MOUSEEVENTF_VIRTUALDESK
+            | buttons,
         axis(p.x, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
         axis(p.y, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN),
     )
 }
 
+// The threshold delays the press, but must never change its coordinates.
+// Let the application choose the nearest caret, just as for a physical drag.
+fn drag_inputs(origin: POINT, current: POINT) -> [INPUT; 2] {
+    // Bind the press to the Caps-down pixel in one event, then replay
+    // the distance covered while waiting for the drag threshold.
+    [absolute(origin, MOUSEEVENTF_LEFTDOWN), absolute(current, 0)]
+}
+
 impl Drag {
     pub fn arm(scanner: &mut crate::hints::Scanner) -> Option<Self> {
-        let mut info = CURSORINFO {
-            cbSize: size_of::<CURSORINFO>() as u32,
-            ..Default::default()
-        };
+        let (window, info) = keyboard::take_press()?;
         unsafe {
-            let window = GetForegroundWindow();
             if window.is_null()
+                || GetForegroundWindow() != window
                 || conflicting_input()
                 || GetAsyncKeyState(VK_LBUTTON.into()) < 0
-                || GetCursorInfo(&mut info) == 0
                 || info.flags & CURSOR_SUPPRESSED != 0
             {
                 return None;
@@ -152,12 +160,22 @@ impl Drag {
         unsafe {
             (GetForegroundWindow() == self.window
                 && !conflicting_input()
-                && GetCursorPos(&mut p) != 0)
+                && GetPhysicalCursorPos(&mut p) != 0)
                 .then_some(p)
         }
     }
 
+    pub fn over_link(&self) -> bool {
+        matches!(self.target, Target::Hand)
+    }
+
     pub fn interval(&self) -> u32 {
+        if self.held {
+            return 32; // Native movement needs only cancellation checks.
+        }
+        if matches!(self.target, Target::Selecting(..)) {
+            return 16;
+        }
         if self.armed_at.elapsed().as_millis() < 160 {
             8
         } else {
@@ -193,6 +211,7 @@ impl Drag {
                 if unsafe { WindowFromPoint(self.origin) } != self.control {
                     return None;
                 }
+                tracing::debug!(link = matches!(self.target, Target::Hand), "drag started");
                 if matches!(self.target, Target::Hand) {
                     let sender = scanner.select_text(self.window, self.origin);
                     sender.send(p).ok()?;
@@ -201,15 +220,16 @@ impl Drag {
                     crate::hints::invalidate();
                     return Some(true);
                 }
-                // Replay the initial movement so the first characters aren't lost.
-                let inputs = [
-                    absolute(self.origin),
-                    mouse(MOUSEEVENTF_LEFTDOWN, 0, 0),
-                    absolute(p),
-                ];
-                let sent = unsafe { SendInput(3, inputs.as_ptr(), size_of::<INPUT>() as i32) };
-                self.held = sent >= 2;
-                if sent != 3 {
+                let inputs = drag_inputs(self.origin, p);
+                let sent = unsafe {
+                    SendInput(
+                        inputs.len() as u32,
+                        inputs.as_ptr(),
+                        size_of::<INPUT>() as i32,
+                    )
+                };
+                self.held = sent > 0;
+                if sent != inputs.len() as u32 {
                     return None;
                 }
                 keyboard::dragging(true);
@@ -244,40 +264,5 @@ impl Drop for Drag {
     }
 }
 
-#[test]
-#[ignore = "set KEYRA_CONSOLE_HWND to a classic PowerShell console"]
-fn console_drag_is_limited_to_client_area() {
-    use windows_sys::Win32::UI::HiDpi::*;
-    let hwnd = std::env::var("KEYRA_CONSOLE_HWND")
-        .unwrap()
-        .parse::<usize>()
-        .unwrap() as HWND;
-    let mut origin = POINT::default();
-    let mut rect = windows_sys::Win32::Foundation::RECT::default();
-    unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        assert_ne!(
-            windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin),
-            0
-        );
-        assert_ne!(GetClientRect(hwnd, &mut rect), 0);
-        let mut info = CURSORINFO {
-            flags: CURSOR_SHOWING,
-            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            ptScreenPos: POINT {
-                x: origin.x + 10,
-                y: origin.y + 10,
-            },
-            ..Default::default()
-        };
-        assert!(text_target(hwnd, &info));
-        info.flags = 0;
-        assert!(text_target(hwnd, &info));
-        info.flags = CURSOR_SHOWING;
-        info.ptScreenPos.y = origin.y - 1;
-        assert!(!text_target(hwnd, &info));
-        info.ptScreenPos.y = origin.y + 10;
-        info.ptScreenPos.x = origin.x + rect.right;
-        assert!(!text_target(hwnd, &info));
-    }
-}
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,7 @@ use windows_sys::Win32::{
 thread_local! {
     static ENABLED: Cell<bool> = const { Cell::new(false) };
     static DRAGGING: Cell<bool> = const { Cell::new(false) };
+    static PRESS: Cell<Option<(HWND, CURSORINFO)>> = const { Cell::new(None) };
     static OFF_CAPS: Cell<bool> = const { Cell::new(false) };
     static STATE: RefCell<Hyper> = RefCell::default();
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -27,6 +28,7 @@ pub fn enabled() -> bool {
 }
 
 pub fn set_enabled(value: bool) {
+    PRESS.set(None);
     ENABLED.set(value);
     OFF_CAPS.set(false);
     MODE.set(None);
@@ -45,7 +47,43 @@ pub fn dragging(value: bool) {
     DRAGGING.set(value);
 }
 
+pub fn take_press() -> Option<(HWND, CURSORINFO)> {
+    PRESS.take()
+}
+
+#[cfg(test)]
+pub(crate) fn simulate_caps_press() {
+    control(ARM, true);
+}
+
 fn control(key: u16, down: bool) {
+    // The hook and the message pump share a thread. Capture before posting:
+    // a fast swipe can already be several characters away when ARM is read.
+    if key == ARM {
+        let mut info = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            use windows_sys::Win32::UI::HiDpi::*;
+            // A low-level hook can run with the process default DPI context,
+            // even though the message loop is per-monitor aware. Capture in
+            // the same pixel space as Drag::update, then restore the caller.
+            let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let window = GetForegroundWindow();
+            // The cursor shape can be hidden or stale in terminal panes. Read
+            // the physical hotspot separately, before querying the shape.
+            let mut origin = Default::default();
+            let valid = GetPhysicalCursorPos(&mut origin) != 0 && GetCursorInfo(&mut info) != 0;
+            info.ptScreenPos = origin;
+            if !previous.is_null() {
+                SetThreadDpiAwarenessContext(previous);
+            }
+            PRESS.set((valid && !previous.is_null()).then_some((window, info)));
+        }
+    } else if key == DISMISS {
+        PRESS.set(None);
+    }
     // SAFETY: queue only the mapped command, never arbitrary text.
     unsafe {
         PostMessageW(OWNER.get(), CONTROL_EVENT, key as usize, down as isize);

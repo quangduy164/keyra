@@ -3,6 +3,7 @@
 mod app_window;
 mod automation;
 mod controls;
+mod diagnostics;
 mod documents;
 mod drag;
 mod hints;
@@ -187,6 +188,7 @@ impl Session {
 }
 
 pub fn run(shortcut: Shortcut, menu: &Menu, hyper: bool, remember: bool) -> Result<(), String> {
+    diagnostics::init();
     let Some(_instance) = Instance::acquire()? else {
         return Ok(());
     };

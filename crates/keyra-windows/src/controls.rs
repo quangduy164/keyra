@@ -10,9 +10,8 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-const PREFETCH: usize = 82;
+const LINK_PREFETCH: usize = 82;
 const NOTICE: usize = 83;
-pub const PREFETCH_MS: u32 = 10;
 pub const HELP: usize = 81;
 
 struct Scroll {
@@ -80,8 +79,8 @@ impl Controls {
         }
     }
     fn hide(&mut self) {
+        self.timer(LINK_PREFETCH, 0);
         self.timer(NOTICE, 0);
-        self.timer(PREFETCH, 0);
         self.timer(HELP, 0);
         self.armed = false;
         self.help = None;
@@ -118,18 +117,18 @@ impl Controls {
     }
     pub fn tick(&mut self, id: usize) {
         match id {
+            LINK_PREFETCH if self.armed => {
+                self.timer(LINK_PREFETCH, 0);
+                self.scanner.prepare();
+            }
             NOTICE => {
                 self.timer(NOTICE, 0);
                 if !self.armed {
                     self.help = None;
                 }
             }
-            PREFETCH if self.armed => {
-                self.timer(PREFETCH, 0);
-                self.scanner.prepare();
-            }
             HELP if self.armed => {
-                self.timer(PREFETCH, 0);
+                self.timer(LINK_PREFETCH, 0);
                 self.timer(HELP, 0);
                 self.armed = false;
                 self.router.prepare();
@@ -141,15 +140,16 @@ impl Controls {
     }
     pub fn frame(&mut self) {
         if let Some(drag) = self.drag.as_mut() {
-            match drag.update(&mut self.scanner) {
+            let updated = drag.update(&mut self.scanner);
+            let interval = drag.interval();
+            match updated {
                 Some(true) => {
                     if self.armed || self.help.is_some() {
                         self.hide();
                     }
-                    // Sample hand-cursor selections and check native drag cancellation.
-                    self.clock.set(32);
+                    self.clock.set(interval);
                 }
-                Some(false) => self.clock.set(drag.interval()),
+                Some(false) => self.clock.set(interval),
                 None => {
                     self.drag = None;
                     self.clock.set(0);
@@ -175,7 +175,13 @@ impl Controls {
                     .replace(Instant::now())
                     .is_none_or(|at| at.elapsed().as_secs() >= 3)
                 {
-                    self.timer(PREFETCH, PREFETCH_MS);
+                    // Chromium still serializes accessibility calls internally.
+                    // Give an emerging link drag a chance to cancel the scan.
+                    if self.drag.as_ref().is_some_and(Drag::over_link) {
+                        self.timer(LINK_PREFETCH, 50);
+                    } else {
+                        self.scanner.prepare();
+                    }
                 }
                 self.timer(HELP, keyra_core::HELP_MS);
             }

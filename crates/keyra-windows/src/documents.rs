@@ -137,6 +137,47 @@ pub struct Documents {
     editors: Vec<(Editor, Vec<Tab>)>,
 }
 
+// Status checks and Enter run on the same COM apartment. Never hand tab
+// interfaces to the launcher or trust a negative result from a prior scan.
+#[derive(Default)]
+pub struct Cache(Option<(std::time::Instant, Documents)>);
+
+impl Cache {
+    pub fn expire(&mut self) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= std::time::Duration::from_millis(1500))
+        {
+            self.0 = None;
+        }
+    }
+
+    pub fn current(&mut self) -> &Documents {
+        &self
+            .0
+            .get_or_insert_with(|| {
+                let docs = Documents::scan();
+                (std::time::Instant::now(), docs)
+            })
+            .1
+    }
+
+    pub fn resolve(&mut self, item: &Item, active: &dyn Fn() -> bool) -> Option<usize> {
+        self.expire();
+        if let Some((_, docs)) = &self.0
+            && let Some(hwnd) = docs.find(item, Some(active))
+        {
+            return Some(hwnd);
+        }
+        if !active() {
+            return None;
+        }
+        self.0 = None;
+        self.current().find(item, Some(active))
+    }
+}
+
 impl Documents {
     pub fn scan() -> Self {
         let mut editors: Vec<Editor> = vec![];
@@ -169,6 +210,11 @@ impl Documents {
                 }
                 unsafe {
                     if let Some(active) = select {
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(editor.hwnd, &mut pid);
+                        if pid != editor.pid || IsWindowVisible(editor.hwnd) == 0 {
+                            continue;
+                        }
                         let name = tab.element.CurrentName().unwrap_or_default().to_string();
                         let help = tab
                             .element
@@ -222,68 +268,5 @@ impl Documents {
     }
 }
 
-#[test]
-#[ignore = "requires the two-tab test fixture"]
-fn verify_fixture_tab() {
-    let hwnd = std::env::var("KEYRA_TEST_TABS")
-        .unwrap()
-        .parse::<usize>()
-        .unwrap() as HWND;
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-        let api: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
-        let items = tabs(&api, hwnd).unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[1].name, r"D:\Test\same.txt");
-        let docs = Documents {
-            editors: vec![(
-                Editor {
-                    hwnd,
-                    pid: 0,
-                    tabs: true,
-                    caption: String::new(),
-                },
-                items,
-            )],
-        };
-        let file = crate::search::file(std::path::Path::new(r"D:\Test\same.txt")).unwrap();
-        assert_eq!(docs.find(&file, Some(&|| false)), None);
-        assert_eq!(docs.find(&file, Some(&|| true)), Some(hwnd as usize));
-        drop((docs, api));
-        CoUninitialize();
-    }
-}
-
-#[test]
-#[ignore = "read-only benchmark on open editors"]
-fn bench_documents() {
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
-    }
-    for _ in 0..3 {
-        let t = std::time::Instant::now();
-        let docs = Documents::scan();
-        println!(
-            "{} editors, {} tabs, {:?}",
-            docs.editors.len(),
-            docs.editors
-                .iter()
-                .map(|(_, tabs)| tabs.len())
-                .sum::<usize>(),
-            t.elapsed()
-        );
-    }
-    unsafe {
-        CoUninitialize();
-    }
-}
-
-#[test]
-fn tab_requires_complete_path() {
-    let path = r"D:\Notes\one.txt";
-    assert!(same_path("one.txt\nD:/Notes/one.txt", path));
-    assert!(!same_path("one.txt", path));
-    assert!(!same_path(r"C:\Notes\one.txt", path));
-    assert!(!same_path(r"D:\Notes\one.txt.bak", path));
-}
+#[cfg(test)]
+mod tests;

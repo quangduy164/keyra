@@ -1,0 +1,30 @@
+# Kiểm thử trước khi phát hành
+
+[CI](../.github/workflows/ci.yml) chạy khi push hoặc mở PR. Trên Windows:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked
+```
+
+Các bài Windows đánh dấu `ignored` có thể cần cửa sổ, dữ liệu thử hoặc thay đổi focus. Chọn từng bài theo [benchmark Windows](benchmark-windows.md). Để kiểm tra vùng chọn thật trên Windows, chạy riêng khi không dùng chuột:
+
+```powershell
+cargo test --locked -p keyra-windows native_caps_swipe -- --ignored
+```
+
+Bài này di chuyển con trỏ và gửi thao tác kéo qua SendInput vào cửa sổ EDIT tạm. Chạy trên màn hình 125% hoặc 150%; test mô phỏng hook không nhận biết DPI trong khi vòng lặp xử lý kéo dùng Per-Monitor V2. Ở 100% sai lệch tỷ lệ có thể bị che khuất. Điểm nhập cũ ở đầu tài liệu, điểm nhấn Caps nằm giữa từ trên dòng hai, và con trỏ đã di chuyển trước khi xử lý ARM. Kiểm tra cả hai chiều.
+
+Trên Ubuntu chạy [GTK/AT-SPI dưới Xvfb và Node](../linux/README.md) cùng `cargo clippy -p keyra-linux --all-targets --locked -- -D warnings`.
+
+| Thử trên desktop thật | Kết quả cần kiểm tra |
+| --- | --- |
+| Tìm `ch`, `vs`, tên tệp không dấu | Thử với lịch sử sạch và với truy vấn đã học. Enter chuyển cửa sổ, Ctrl + Enter yêu cầu mở mới. |
+| Gỡ tệp khỏi launcher | Tệp gốc vẫn còn. |
+| Mở Caps + F trên hộp thoại che nút | Không bấm xuyên lớp che; đổi cửa sổ khi đang quét không kích hoạt nhãn cũ. |
+| Giữ Caps vuốt hai chiều trên chữ thường, link, terminal | Không mất chữ đầu, không mở link, không tự copy. |
+| Cuộn rồi thả Caps, đổi cửa sổ | Dừng cuộn, trả lại phím ↑↓. |
+
+Kiểm tra thêm DPI 100% và 150% trên Windows. Với Ubuntu cần GNOME 46 Wayland để thử Super + Space, đổi bộ gõ và khóa màn hình; Xvfb không chạy GNOME Shell.
