@@ -48,6 +48,9 @@ impl Ui {
         }
     }
     pub(super) fn key(self: &Rc<Self>, key: Key, mods: ModifierType) -> bool {
+        if self.keys.get() {
+            return self.keys_key(key, mods);
+        }
         if key == Key::Escape {
             if self.manage.get() {
                 self.switch()
@@ -163,7 +166,7 @@ impl Ui {
                 }
             }
         }
-        if let Err(e) = catalog.record(item, &self.entry.text()) {
+        if let Err(e) = catalog.record(item, &self.query.borrow()) {
             eprintln!("Keyra: {e}")
         }
         if let Some(id) = focus {

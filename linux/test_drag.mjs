@@ -63,3 +63,14 @@ for (const prefix of ['A', 'AA']) {
     assert.deepEqual(replaced.removed, [old[0]]);
 }
 console.log('Badge identity, reorder and stale prefix cancellation OK');
+
+import {keyChar, keyLabel, keyName} from './gnome/keys.js';
+assert.equal(keyLabel('<Mod3>f'), 'Caps + F');
+assert.equal(keyLabel('<Mod3>Up'), 'Caps + ↑');
+assert.equal(keyLabel('<Super>space'), 'Super + Space');
+assert.equal(keyLabel('<Control><Alt>k'), 'Ctrl + Alt + K');
+assert.equal(keyLabel(''), '');
+assert.equal(keyName('<Mod3>F5'), 'F5');
+assert.equal(keyChar('<Mod3>g'), 'g');
+assert.equal(keyChar('<Mod3>Up'), '');
+console.log('Shortcut labels OK');

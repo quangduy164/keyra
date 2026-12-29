@@ -105,4 +105,6 @@ cargo test --release --locked -p keyra-windows bench_launcher_ui -- --ignored --
 
 ## Ubuntu · GTK4
 
+Màn Phím tắt dùng lại danh sách: năm dòng tên chức năng và ô phím bên phải, tiêu đề thay ô nhập, nút **← Quay lại** và **Mặc định**. Lỗi hiện ở dòng trạng thái. Tiện ích GNOME canh giữa cửa sổ theo vùng làm việc của màn hình hiện tại.
+
 `crates/keyra-linux/src/launcher.rs` tạo cửa sổ 620 × 452 mặc định; `launcher.css` định nghĩa màu và khoảng cách. Dùng phông hệ thống, nền #f5f6fa, hàng chọn #dbe9ff và chữ #1349a8. Giữ tiêu điểm trong ô tìm kiếm khi dùng phím mũi tên. Nút thêm tệp chỉ xuất hiện trong chế độ quản lý. Thử tên dài, có dấu và tỷ lệ hiển thị lớn trước khi đổi kích thước.

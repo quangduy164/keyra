@@ -49,6 +49,6 @@ fn main() -> Result {
         ["--scan"] => scan::run(),
         #[cfg(target_os = "linux")]
         [cmd] => settings::run(cmd),
-        _ => Err("Usage: keyra prepare | enable | disable | info | caps-on | caps-off | win-space | default-space | launcher".into()),
+        _ => Err("Usage: keyra prepare | enable | disable | info | caps-on | caps-off | caps-clear | win-space | default-space | launcher".into()),
     }
 }

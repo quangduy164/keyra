@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {place, reconcile} from './layout.js';
+import {keyChar, keyLabel, keyName} from './keys.js';
 import {Launcher} from './launcher.js';
 import {dragPixels, helpMs} from './core.js';
 import {Selection} from './drag.js';
@@ -53,21 +54,22 @@ export default class Keyra extends Extension {
         this._panel.add_child(this._icon);
         Main.panel.addToStatusArea(this.uuid, this._panel);
         const menu = this._panel.menu;
-        this._hyperItem = new PopupMenu.PopupSwitchMenuItem('Hyper   ·   Caps + H', false);
+        this._hyperItem = new PopupMenu.PopupSwitchMenuItem('Hyper', false);
         menu.addMenuItem(this._hyperItem);
         this._hyperItem.connect('toggled', (_item, state) => this._toggle(state));
         menu.addAction('Tìm ứng dụng và tệp', () => this._launcher.toggle());
         menu.addAction('Ctrl + Alt + Esc   ·   Khôi phục Caps Lock', () => this._restoreCaps());
-        this._hintItem = menu.addAction('Chọn theo nhãn   ·   Caps + F', () => this._start());
+        this._hintItem = menu.addAction('Chọn theo nhãn', () => this._start());
+        menu.addAction('Phím tắt', () => this._launcher.toggle(2));
         menu.addAction('Thoát Keyra', () => {
             this._toggle(false);
             Gio.Subprocess.new(['/usr/bin/keyra', 'disable'], Gio.SubprocessFlags.NONE);
         });
         menu.actor.connect('key-press-event', (_widget, e) => {
             const key = String.fromCharCode(e.get_key_symbol()).toLowerCase();
-            if (key === 'h')
+            if (key === keyChar(this._accel('toggle')))
                 this._toggle(!this._hyper);
-            else if (key === 'f' && this._hyper)
+            else if (key === keyChar(this._accel('hints')) && this._hyper)
                 this._start();
             else if (key === 'q')
                 Gio.Subprocess.new(['/usr/bin/keyra', 'disable'], Gio.SubprocessFlags.NONE);
@@ -79,11 +81,30 @@ export default class Keyra extends Extension {
         this._settingsId = this._settings.connect('changed', (_s, name) => {
             if (['ready', 'hyper'].includes(name))
                 this._configure();
+            else if (name.startsWith('keyra-'))
+                this._rebind();
         });
+        this._rebind();
+    }
+
+    _accel(name) {
+        return this._settings.get_strv('keyra-' + name)[0] ?? '';
+    }
+
+    // Shortcuts can change while running. Drop every binding and add them
+    // again so Mutter and the labels agree with GSettings.
+    _rebind() {
+        for (const binding of this._bindings)
+            Main.wm.removeKeybinding(binding);
+        this._bindings = [];
         this._bind('emergency', () => this._restoreCaps());
         this._bind('launcher', () => this._launcher.toggle());
         this._bind('toggle', () => this._toggle(!this._hyper));
+        this._hyperItem.label.text = 'Hyper   ·   ' + keyLabel(this._accel('toggle'));
+        this._hintItem.label.text = 'Chọn theo nhãn   ·   ' + keyLabel(this._accel('hints'));
         this._configure();
+        this._help?.destroy();
+        this._help = null;
     }
 
     _bind(name, handler) {
@@ -472,7 +493,10 @@ export default class Keyra extends Extension {
         if (!mapped)
             this._mapping(false);
         if (ready && !mapped)
-            Main.notify('Keyra', 'Caps Lock đã có ánh xạ khác. Kiểm tra tùy chọn bàn phím GNOME.');
+            Main.notify('Keyra', 'Caps Lock đang dùng tùy chọn bàn phím "' +
+                (this._sources.get_strv('xkb-options').find(opt => opt !== 'keyra:caps' &&
+                    (opt.includes('caps') || opt.startsWith('lv5:'))) ?? '?') +
+                '". Chạy keyra caps-clear trong Terminal để gỡ và dùng Caps cho Keyra.');
         this._icon.style = 'font-weight:bold; padding:0 6px; color:' +
             (this._hyper ? '#72adff;' : '#a0a0a0;');
         this._hyperItem.setToggleState(this._hyper);
@@ -524,8 +548,9 @@ export default class Keyra extends Extension {
     _showHelp() {
         if (!this._help) {
             this._help = new St.Label({
-                text: 'KEYRA     Caps + H   ·   Bật / tắt Hyper\n\n' +
-                    'F     Chọn nhãn       Vuốt     Bôi đen chữ       ↑ ↓     Cuộn',
+                text: 'KEYRA     ' + keyLabel(this._accel('toggle')) + '   ·   Bật / tắt Hyper\n\n' +
+                    keyName(this._accel('hints')) + '     Chọn nhãn       Vuốt     Bôi đen chữ       ' +
+                    keyName(this._accel('up')) + ' ' + keyName(this._accel('down')) + '     Cuộn',
                 style: 'background-color:#f5f6fa; color:#161d30; border-radius:15px;' +
                     'padding:20px 26px; font-size:15px; font-weight:bold;',
             });
@@ -557,7 +582,7 @@ export default class Keyra extends Extension {
             Main.wm.removeKeybinding(binding);
         this._clearHelp();
         this._wheel.stop();
-        this._launcher.close();
+        this._launcher.destroy();
         this._stop();
         this._clearWorker();
         this._mapping(false);

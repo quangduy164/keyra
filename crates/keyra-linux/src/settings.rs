@@ -4,6 +4,7 @@ use gtk::{
     glib,
     prelude::*,
 };
+use keyra_core::keys::{self, Bindings, Chord, Slot};
 use std::{
     fs,
     io::Write,
@@ -15,7 +16,61 @@ const UUID: &str = "keyra@keyra.local";
 const SPACE: &str = "<Super>space";
 const SWITCH: &str = "switch-input-source";
 const OPTIONS: &str = "xkb-options";
-struct Config {
+const LAUNCHER: &str = "launcher-key";
+const CAPS_KEYS: [(Slot, &str); 4] = [
+    (Slot::Hints, "keyra-hints"),
+    (Slot::Toggle, "keyra-toggle"),
+    (Slot::ScrollUp, "keyra-up"),
+    (Slot::ScrollDown, "keyra-down"),
+];
+
+// GNOME accelerator syntax. Mod3 is the level-five modifier Caps maps to.
+pub fn accel(chord: Chord, caps: bool) -> String {
+    let mut text = String::new();
+    if caps {
+        text.push_str("<Mod3>");
+    }
+    for (bit, name) in [
+        (keys::CTRL, "<Control>"),
+        (keys::ALT, "<Alt>"),
+        (keys::SHIFT, "<Shift>"),
+        (keys::WIN, "<Super>"),
+    ] {
+        if chord.mods & bit != 0 {
+            text.push_str(name);
+        }
+    }
+    text + &match chord.key {
+        keys::Key::Space => "space".into(),
+        keys::Key::Letter(c) => (c.to_ascii_lowercase() as char).to_string(),
+        key => key.to_string(),
+    }
+}
+
+fn parse_accel(text: &str) -> Option<Chord> {
+    let mut rest = text;
+    let mut mods = 0;
+    while let Some(tail) = rest.strip_prefix('<') {
+        let (name, tail) = tail.split_once('>')?;
+        mods |= match name {
+            "Control" | "Primary" => keys::CTRL,
+            "Alt" => keys::ALT,
+            "Shift" => keys::SHIFT,
+            "Super" => keys::WIN,
+            "Mod3" => 0,
+            _ => return None,
+        };
+        rest = tail;
+    }
+    let key = match rest {
+        "space" => keys::Key::Space,
+        name if name.len() == 1 => keys::Key::parse(&name.to_ascii_uppercase())?,
+        name => keys::Key::parse(name)?,
+    };
+    Some(Chord { mods, key })
+}
+
+pub struct Config {
     local: Settings,
     wm: Settings,
     sources: Settings,
@@ -64,6 +119,51 @@ impl Config {
         }
         Ok(())
     }
+    /// Shortcuts as the extension reads them. Invalid or conflicting values
+    /// fall back the same way as on Windows.
+    pub fn keys(&self) -> Bindings {
+        let mut text = String::new();
+        let mut line = |slot: Slot, value: Option<&str>| {
+            if let Some(chord) = value.and_then(parse_accel) {
+                text.push_str(&format!("{}={chord}\n", slot.id()));
+            }
+        };
+        line(Slot::Launcher, Some(self.local.string(LAUNCHER).as_str()));
+        for (slot, name) in CAPS_KEYS {
+            line(slot, self.local.strv(name).first().map(|s| s.as_str()));
+        }
+        Bindings::parse(&text, &Bindings::default())
+    }
+
+    pub fn set_keys(&self, next: &Bindings) -> Result {
+        let old = self.keys();
+        for (slot, name) in CAPS_KEYS {
+            if old.get(slot) != next.get(slot) || self.local.strv(name).is_empty() {
+                self.local
+                    .set_strv(name, [accel(next.get(slot), true).as_str()])?;
+            }
+        }
+        if old.get(Slot::Launcher) != next.get(Slot::Launcher) {
+            self.local
+                .set_string(LAUNCHER, &accel(next.get(Slot::Launcher), false))?;
+            // Only move the live binding while Keyra owns one.
+            if !self.local.strv("keyra-launcher").is_empty() {
+                self.shortcut(true)?;
+            }
+        }
+        Settings::sync();
+        Ok(())
+    }
+
+    // Name the option so the user knows what to remove.
+    fn caps_conflict(&self) -> Option<String> {
+        self.sources
+            .strv(OPTIONS)
+            .iter()
+            .find(|s| *s != "keyra:caps" && (s.contains("caps") || s.starts_with("lv5:")))
+            .map(|s| s.to_string())
+    }
+
     fn caps(&self, on: bool) -> Result {
         let opts = self.sources.strv(OPTIONS);
         let mut keys: Vec<_> = opts
@@ -72,11 +172,11 @@ impl Config {
             .filter(|s| *s != "keyra:caps")
             .collect();
         if on {
-            if keys
-                .iter()
-                .any(|s| s.contains("caps") || s.starts_with("lv5:"))
-            {
-                return Err("Custom Caps mapping detected".into());
+            if let Some(option) = self.caps_conflict() {
+                return Err(format!(
+                    "Caps Lock đang dùng tùy chọn bàn phím \"{option}\". Gỡ tùy chọn này trong GNOME Tweaks hoặc chạy: keyra caps-clear"
+                )
+                .into());
             }
             self.prepare()?;
             keys.push("keyra:caps");
@@ -90,12 +190,22 @@ impl Config {
         let opts = self.wm.strv(SWITCH);
         let mut keys: Vec<_> = opts.iter().map(|s| s.as_str()).collect();
         if on {
-            if keys.contains(&SPACE) {
-                keys.retain(|k| *k != SPACE);
-                self.wm.set_strv(SWITCH, keys)?;
-                self.local.set_boolean("restore-space", true)?;
+            let want = self.local.string(LAUNCHER);
+            if want == SPACE {
+                if keys.contains(&SPACE) {
+                    keys.retain(|k| *k != SPACE);
+                    self.wm.set_strv(SWITCH, keys)?;
+                    self.local.set_boolean("restore-space", true)?;
+                }
+            } else if self.local.boolean("restore-space") {
+                // A custom chord hands Super+Space back to the input switcher.
+                if !keys.contains(&SPACE) {
+                    keys.insert(0, SPACE);
+                    self.wm.set_strv(SWITCH, keys)?;
+                }
+                self.local.set_boolean("restore-space", false)?;
             }
-            self.local.set_strv("keyra-launcher", [SPACE])?;
+            self.local.set_strv("keyra-launcher", [want.as_str()])?;
         } else {
             self.local.set_strv("keyra-launcher", Vec::<&str>::new())?;
             if self.local.boolean("restore-space") {
@@ -125,6 +235,21 @@ impl Config {
                     self.local.set_boolean("ready", true)?;
                 }
                 "caps-on" | "caps-off" => self.caps(cmd == "caps-on")?,
+                // Explicit opt-in: drop other Caps remappings, then enable ours.
+                "caps-clear" => {
+                    let kept: Vec<_> = self
+                        .sources
+                        .strv(OPTIONS)
+                        .iter()
+                        .map(|s| s.to_string())
+                        .filter(|s| {
+                            s == "keyra:caps" || !(s.contains("caps") || s.starts_with("lv5:"))
+                        })
+                        .collect();
+                    let kept: Vec<_> = kept.iter().map(String::as_str).collect();
+                    self.sources.set_strv(OPTIONS, kept)?;
+                    self.caps(true)?
+                }
                 "win-space" | "default-space" => self.shortcut(cmd == "win-space")?,
                 "enable" | "disable" => {
                     if cmd == "enable" {
@@ -141,13 +266,30 @@ impl Config {
                     extension(cmd)?;
                 }
                 "info" => {
+                    let keys = self.keys();
                     println!(
-                        "Keyra Preview 8 | Wayland: {} | XKB: {} | Hyper: {} | Super+Space: {}",
+                        "Keyra | Wayland: {} | XKB: {} | Hyper: {} | Tìm kiếm: {}",
                         std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland"),
                         self.sources.strv(OPTIONS).iter().any(|s| s == "keyra:caps"),
                         self.local.boolean("ready") && self.local.boolean("hyper"),
-                        self.local.strv("keyra-launcher").iter().any(|s| s == SPACE)
+                        self.local
+                            .strv("keyra-launcher")
+                            .first()
+                            .map_or("tắt", |s| s.as_str())
                     );
+                    // Settings only: no typed text, paths or window titles.
+                    println!("Tùy chọn bàn phím: {:?}", self.sources.strv(OPTIONS));
+                    if let Some(option) = self.caps_conflict() {
+                        println!("Xung đột Caps Lock: {option} (gỡ bằng: keyra caps-clear)");
+                    }
+                    println!("Nguồn nhập: {}", self.sources.value("sources").print(false));
+                    for slot in Slot::ALL {
+                        println!(
+                            "{}: {}",
+                            slot.title(),
+                            keys.label(slot).replace("Win", "Super")
+                        );
+                    }
                     return extension(cmd);
                 }
                 _ => return Err("Unknown Keyra command".into()),
@@ -203,13 +345,34 @@ fn extension(cmd: &str) -> Result {
     Ok(())
 }
 
-pub fn run(cmd: &str) -> Result {
+pub fn open() -> Result<Config> {
     let exe = std::env::current_exe()?;
     let prefix = exe
         .parent()
         .and_then(Path::parent)
         .ok_or("Invalid install path")?;
-    Config::new(glib::user_config_dir(), prefix.join("share/keyra"))?.apply(cmd, extension)
+    Config::new(glib::user_config_dir(), prefix.join("share/keyra"))
+}
+
+pub fn run(cmd: &str) -> Result {
+    open()?.apply(cmd, extension)
+}
+
+#[test]
+fn accelerators_round_trip() {
+    for (text, caps) in [
+        ("<Mod3>f", true),
+        ("<Mod3>Up", true),
+        ("<Mod3>F5", true),
+        ("<Mod3>7", true),
+        ("<Super>space", false),
+        ("<Control><Alt>k", false),
+    ] {
+        assert_eq!(accel(parse_accel(text).unwrap(), caps), text);
+    }
+    assert!(parse_accel("<Hyper>f").is_none());
+    assert!(parse_accel("<Mod3>Escape").is_none());
+    assert!(parse_accel("").is_none());
 }
 
 #[test]
@@ -246,6 +409,25 @@ fn shortcut_rollback() {
     assert_eq!(cfg.wm.strv(SWITCH).as_slice(), original);
     assert!(!cfg.local.boolean("restore-space"));
     cfg.apply("enable", |_| Ok(())).unwrap();
+    assert_eq!(cfg.wm.strv(SWITCH).as_slice(), ["<Alt>space"]);
+    // A custom launcher chord returns Super+Space to the input switcher.
+    let mut keys = cfg.keys();
+    assert_eq!(keys, Bindings::default());
+    keys.set(Slot::Launcher, Chord::parse("Ctrl+Alt+K").unwrap())
+        .unwrap();
+    keys.set(Slot::Hints, Chord::parse("G").unwrap()).unwrap();
+    cfg.set_keys(&keys).unwrap();
+    assert_eq!(cfg.keys(), keys);
+    assert_eq!(cfg.wm.strv(SWITCH).as_slice(), original);
+    assert_eq!(
+        cfg.local.strv("keyra-launcher").as_slice(),
+        ["<Control><Alt>k"]
+    );
+    assert_eq!(cfg.local.strv("keyra-hints").as_slice(), ["<Mod3>g"]);
+    cfg.apply("disable", |_| Ok(())).unwrap();
+    cfg.apply("enable", |_| Ok(())).unwrap();
+    assert_eq!(cfg.keys(), keys);
+    cfg.set_keys(&Bindings::default()).unwrap();
     assert_eq!(cfg.wm.strv(SWITCH).as_slice(), ["<Alt>space"]);
     cfg.apply("disable", |_| Ok(())).unwrap();
     assert_eq!(cfg.wm.strv(SWITCH).as_slice(), original);

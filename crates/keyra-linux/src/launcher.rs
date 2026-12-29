@@ -24,6 +24,16 @@ struct Ui {
     add: gtk::Button,
     status: gtk::Label,
     manage: Cell<bool>,
+    title: gtk::Label,
+    keys_button: gtk::Button,
+    keys: Cell<bool>,
+    key_row: Cell<usize>,
+    recording: Cell<bool>,
+    bindings: RefCell<keyra_core::keys::Bindings>,
+    store: RefCell<Option<crate::settings::Config>>,
+    // Text being composed by an input method is not in the entry yet.
+    preedit: RefCell<String>,
+    query: RefCell<String>,
     catalog: RefCell<Catalog>,
     rendered: Cell<usize>,
     lookup: RefCell<Option<gio::Subprocess>>,
@@ -54,11 +64,21 @@ impl Ui {
             .placeholder_text("Tìm ứng dụng và tệp…")
             .hexpand(true)
             .build();
+        let title = gtk::Label::builder()
+            .label("Phím tắt")
+            .xalign(0.)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        title.set_widget_name("title");
+        let keys_button = gtk::Button::with_label("Phím tắt");
         let toggle = gtk::Button::with_label("Quản lý tệp");
         let add = gtk::Button::with_label("+ Thêm tệp");
         add.set_visible(false);
         bar.append(&logo);
         bar.append(&entry);
+        bar.append(&title);
+        bar.append(&keys_button);
         bar.append(&toggle);
         bar.append(&add);
         let list = gtk::ListBox::new();
@@ -84,6 +104,15 @@ impl Ui {
             add,
             status,
             manage: Cell::new(false),
+            title,
+            keys_button,
+            keys: Cell::new(false),
+            key_row: Cell::new(0),
+            recording: Cell::new(false),
+            bindings: RefCell::default(),
+            store: RefCell::default(),
+            preedit: RefCell::default(),
+            query: RefCell::default(),
             catalog: RefCell::new(catalog),
             rendered: Cell::new(0),
             lookup: RefCell::default(),
@@ -92,29 +121,57 @@ impl Ui {
         ui.entry.connect_changed(glib::clone!(
             #[weak]
             ui,
-            move |_| {
-                if let Some(proc) = ui.lookup.take() {
-                    proc.force_exit()
+            move |_| ui.typed()
+        ));
+        // ibus engines such as Unikey keep the current word as preedit until
+        // it is committed. Search it as it is typed.
+        if let Some(text) = ui.entry.delegate().and_downcast::<gtk::Text>() {
+            text.connect_preedit_changed(glib::clone!(
+                #[weak]
+                ui,
+                move |_, preedit| {
+                    ui.preedit.replace(preedit.into());
+                    ui.typed();
                 }
-                if ui.window.is_visible() {
-                    ui.refresh(false)
-                }
-            }
+            ));
+        }
+        ui.keys_button.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.show_keys(true)
         ));
         ui.toggle.connect_clicked(glib::clone!(
             #[weak]
             ui,
-            move |_| ui.switch()
+            move |_| {
+                if ui.keys.get() {
+                    ui.show_keys(false)
+                } else {
+                    ui.switch()
+                }
+            }
         ));
         ui.add.connect_clicked(glib::clone!(
             #[weak]
             ui,
-            move |_| ui.choose()
+            move |_| {
+                if ui.keys.get() {
+                    ui.reset_keys(true)
+                } else {
+                    ui.choose()
+                }
+            }
         ));
         ui.list.connect_row_activated(glib::clone!(
             #[weak]
             ui,
-            move |_, row| ui.open(row.index(), false)
+            move |_, row| {
+                if ui.keys.get() {
+                    ui.record(Some(row.index() as usize))
+                } else {
+                    ui.open(row.index(), false)
+                }
+            }
         ));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -138,6 +195,21 @@ impl Ui {
         ui
     }
 
+    fn typed(self: &Rc<Self>) {
+        let query = format!("{}{}", self.entry.text(), self.preedit.borrow());
+        // Committing a preedit changes the entry but not what was searched.
+        if *self.query.borrow() == query {
+            return;
+        }
+        if let Some(proc) = self.lookup.take() {
+            proc.force_exit()
+        }
+        self.query.replace(query);
+        if self.window.is_visible() {
+            self.refresh(false)
+        }
+    }
+
     fn selected(&self) -> usize {
         self.list.selected_row().map_or(0, |r| r.index() as usize)
     }
@@ -151,10 +223,16 @@ impl Ui {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child)
         }
+        if self.keys.get() {
+            self.rows.borrow_mut().clear();
+            self.rendered.set(0);
+            self.draw_keys();
+            return;
+        }
         let rows = self
             .catalog
             .borrow()
-            .search(&self.entry.text(), self.manage.get());
+            .search(&self.query.borrow(), self.manage.get());
         let selected = old
             .and_then(|o| rows.iter().position(|i| i.target == o.target))
             .unwrap_or(0);
@@ -228,11 +306,19 @@ impl Ui {
     }
 }
 mod actions;
+mod keys;
 #[cfg(test)]
 mod tests;
 pub fn run(shell: bool) -> Result {
     gtk::init()?;
     let ui = Ui::new(Catalog::load(glib::user_config_dir().join("keyra"))?);
+    match crate::settings::open() {
+        Ok(store) => {
+            ui.bindings.replace(store.keys());
+            ui.store.replace(Some(store));
+        }
+        Err(e) => eprintln!("Keyra: {e}"),
+    }
     let event_loop = glib::MainLoop::new(None, false);
     ui.window.connect_close_request(glib::clone!(
         #[strong]
@@ -248,7 +334,9 @@ pub fn run(shell: bool) -> Result {
             if shell {
                 window.set_visible(false);
                 ui.catalog.borrow_mut().windows.clear();
-                if ui.manage.get() {
+                if ui.keys.get() {
+                    ui.show_keys(false)
+                } else if ui.manage.get() {
                     ui.switch()
                 } else {
                     ui.entry.set_text("")
@@ -267,15 +355,19 @@ pub fn run(shell: bool) -> Result {
         let exit = event_loop.clone();
         glib::spawn_future_local(async move {
             while let Ok(Some(line)) = input.read_line_future(glib::Priority::DEFAULT).await {
-                let Ok((show, windows)) = serde_json::from_slice::<(bool, Vec<Window>)>(&line)
-                else {
+                // 0 updates windows, 1 shows the search, 2 shows the shortcuts.
+                let Ok((show, windows)) = serde_json::from_slice::<(u8, Vec<Window>)>(&line) else {
                     break;
                 };
-                if show {
+                if show != 0 {
                     owner.catalog.borrow_mut().windows = windows;
                     owner.refresh(false);
                     owner.window.present();
-                    owner.entry.grab_focus();
+                    if owner.keys.get() != (show == 2) {
+                        owner.show_keys(show == 2);
+                    } else if show == 1 {
+                        owner.entry.grab_focus();
+                    }
                 } else if owner.window.is_visible() && owner.catalog.borrow().windows != windows {
                     owner.catalog.borrow_mut().windows = windows;
                     owner.refresh(true);

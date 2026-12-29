@@ -42,8 +42,21 @@ keyra info
 - Caps + F nhận sớm mã nhãn trong 500 ms đầu. Backspace nhập lại, Esc đóng. Nếu không có nhãn trong Chrome, kiểm tra `chrome://accessibility`.
 - Trong launcher dùng ↑/↓, Enter để mở hoặc chuyển cửa sổ, Ctrl + Enter để yêu cầu mở mới. Quản lý tệp → + Thêm tệp; Gỡ chỉ xóa khỏi danh sách. Tệp, điểm sử dụng và bí danh nằm tại `~/.config/keyra/`. Có thể thêm dòng `gc=Google Chrome` vào `aliases.txt`.
 
+## Đổi phím tắt
+
+Mở menu **K** trên thanh trên cùng rồi chọn **Phím tắt**, hoặc bấm nút **Phím tắt** trong cửa sổ tìm kiếm. Dùng ↑/↓ chọn dòng, nhấn Enter rồi nhấn phím mới. Esc hủy, Backspace trả dòng đó về mặc định, nút **Mặc định** trả tất cả.
+
+- **Mở tìm kiếm** cần một phím kèm Ctrl, Alt hoặc Super. Khi không dùng Super + Space nữa, Keyra trả tổ hợp này lại cho bộ chuyển nguồn nhập của GNOME.
+- Bốn phím sau Caps là một phím đơn, không trùng nhau: chữ, số, mũi tên, Space hoặc F1–F12.
+- Phím được lưu trong GSettings của tiện ích và có hiệu lực ngay. Menu K và bảng hướng dẫn hiển thị theo phím đang dùng.
+
+## Nếu Caps không hoạt động
+
+Chạy `keyra info`. Lệnh in các tùy chọn bàn phím, nguồn nhập và phím đang dùng, không in nội dung bạn gõ. Nếu có dòng **Xung đột Caps Lock**, một tùy chọn khác (ví dụ từ GNOME Tweaks) đang đổi chức năng Caps. Chạy `keyra caps-clear` để gỡ các tùy chọn đó và bật Caps cho Keyra, hoặc tự gỡ rồi chạy `keyra caps-on`.
+
 ## Khác biệt với Windows
 
+- Ô tìm kiếm tìm theo cả chữ đang soạn của bộ gõ (ibus-unikey, ibus-bamboo), không cần nhấn Space để kết thúc từ. GNOME Shell canh giữa và đưa cửa sổ tìm kiếm lên trước.
 - Wayland dùng vùng chữ do ứng dụng cung cấp thay cho kiểu con trỏ chữ I. Vuốt rất nhanh hoặc ứng dụng tự vẽ chữ có thể không được nhận diện.
 - Cuộn ưu tiên vùng đã ghim, vùng chứa tiêu điểm rồi vùng lớn nhất. Nếu chưa có kết quả sau 100 ms hoặc thả phím sớm, dùng giữa cửa sổ. Con trỏ có thể di chuyển tạm thời.
 - Nhãn được quét trước sau 160 ms giữ yên. Keyra có thể dùng lại kết quả trong 1,2 giây trên cùng cửa sổ sau kiểm tra mẫu, kiểm tra luân phiên tối đa 8 mục mỗi 350 ms và xác minh mục trước khi bấm. Khi quét lại, giữ lớp nhãn và mã của các mục còn nhận diện được nếu bộ mã cho phép. Nếu nhóm mục ứng với ký tự đang gõ thay đổi, nhập lại mã để tránh chọn nhầm. Không phát hiện được mọi thay đổi trong ứng dụng.

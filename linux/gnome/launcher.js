@@ -5,6 +5,38 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export class Launcher {
+    constructor() {
+        // Wayland clients cannot place themselves. Centre and focus the
+        // launcher window as soon as it has a size.
+        this.created = global.display.connect('window-created', (_display, window) => {
+            if (!this.pid || window.get_pid() !== this.pid ||
+                window.get_window_type() !== Meta.WindowType.NORMAL)
+                return;
+            const place = () => {
+                const area = Main.layoutManager.getWorkAreaForMonitor(
+                    global.display.get_current_monitor());
+                const r = window.get_frame_rect();
+                if (r.width > 0 && r.height > 0) {
+                    window.move_frame(true, area.x + Math.round((area.width - r.width) / 2),
+                        area.y + Math.round((area.height - r.height) / 2));
+                }
+            };
+            window.connect('size-changed', place);
+            window.connect('shown', () => {
+                place();
+                window.make_above();
+                if (!Main.sessionMode.isLocked)
+                    Main.activateWindow(window);
+            });
+        });
+    }
+
+    destroy() {
+        this.close();
+        global.display.disconnect(this.created);
+        this.created = 0;
+    }
+
     windows() {
         const tracker = Shell.WindowTracker.get_default();
         return global.display.get_tab_list(Meta.TabList.NORMAL_ALL, null)
@@ -13,12 +45,15 @@ export class Launcher {
                 w.get_title() ?? '', w.get_pid()]);
     }
 
-    toggle() {
-        if (this.proc && this.hidden) {
-            GLib.Source.remove(this.idle);
+    // mode 1 shows the search, 2 the shortcut editor.
+    toggle(mode = 1) {
+        if (this.proc && (this.hidden || mode === 2)) {
+            if (this.idle)
+                GLib.Source.remove(this.idle);
             this.idle = 0;
             this.hidden = false;
-            this.show = true;
+            this.show = mode;
+            this.last = null;
             this.update();
             return;
         }
@@ -31,12 +66,12 @@ export class Launcher {
         this.proc = proc;
         this.pid = Number(proc.get_identifier());
         const output = proc.get_stdin_pipe();
-        this.show = true;
+        this.show = mode;
         const update = this.update = () => {
             if (proc !== this.proc || this.hidden || this.writing)
                 return GLib.SOURCE_CONTINUE;
             const data = JSON.stringify([this.show, this.windows()]) + '\n';
-            this.show = false;
+            this.show = 0;
             if (this.last !== data) {
                 this.last = data;
                 this.writing = true;

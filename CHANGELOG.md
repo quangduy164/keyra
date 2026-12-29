@@ -2,6 +2,8 @@
 
 ## Chưa phát hành
 
+- Ubuntu: thêm màn **Phím tắt** (lưu trong GSettings, tiện ích tự gán lại phím), tìm theo chữ đang soạn của bộ gõ, canh giữa cửa sổ tìm kiếm. `keyra info` in tùy chọn bàn phím và nêu tùy chọn Caps gây xung đột; thêm `keyra caps-clear`.
+
 - Windows: thêm màn **Phím tắt** trong launcher để đổi phím mở tìm kiếm và bốn phím sau Caps. Phím được lưu trong `keys.txt`; bảng hướng dẫn, menu khay và thông báo hiển thị theo phím đang dùng. Xem [hướng dẫn](docs/windows.md).
 
 - Windows: giữ Caps + vuốt ngoài vùng chữ hoạt động như giữ chuột trái (ô Excel, tệp, thanh trượt), bắt đầu sau 12 pixel. Vùng chữ, liên kết và Terminal giữ nguyên.

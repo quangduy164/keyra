@@ -16,16 +16,7 @@ pub(super) fn entry() -> Item {
 }
 
 fn refusal(reason: Reject) -> &'static str {
-    match reason {
-        Reject::Modifier => "Phím mở tìm kiếm cần kèm Ctrl, Alt hoặc Win.",
-        Reject::Plain => "Sau Caps chỉ dùng một phím, không kèm Ctrl, Alt, Shift hoặc Win.",
-        Reject::Reserved => "Tổ hợp này dành cho Windows.",
-        Reject::Taken(Slot::Hints) => "Phím này đã dùng cho Chọn theo nhãn.",
-        Reject::Taken(Slot::Toggle) => "Phím này đã dùng cho Bật / tắt Hyper.",
-        Reject::Taken(Slot::ScrollUp) => "Phím này đã dùng cho Cuộn lên.",
-        Reject::Taken(Slot::ScrollDown) => "Phím này đã dùng cho Cuộn xuống.",
-        Reject::Taken(Slot::Launcher) => "Phím này đã dùng cho Mở tìm kiếm.",
-    }
+    reason.message()
 }
 
 impl Launcher {

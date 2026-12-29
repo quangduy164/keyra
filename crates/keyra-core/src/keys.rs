@@ -125,7 +125,7 @@ impl Slot {
         Self::ScrollDown,
     ];
 
-    fn id(self) -> &'static str {
+    pub fn id(self) -> &'static str {
         match self {
             Self::Launcher => "launcher",
             Self::Hints => "hints",
@@ -154,6 +154,21 @@ pub enum Reject {
     Plain,
     Reserved,
     Taken(Slot),
+}
+
+impl Reject {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Modifier => "Phím mở tìm kiếm cần kèm Ctrl, Alt hoặc Win/Super.",
+            Self::Plain => "Sau Caps chỉ dùng một phím, không kèm Ctrl, Alt, Shift hoặc Win/Super.",
+            Self::Reserved => "Tổ hợp này dành cho hệ thống.",
+            Self::Taken(Slot::Hints) => "Phím này đã dùng cho Chọn theo nhãn.",
+            Self::Taken(Slot::Toggle) => "Phím này đã dùng cho Bật / tắt Hyper.",
+            Self::Taken(Slot::ScrollUp) => "Phím này đã dùng cho Cuộn lên.",
+            Self::Taken(Slot::ScrollDown) => "Phím này đã dùng cho Cuộn xuống.",
+            Self::Taken(Slot::Launcher) => "Phím này đã dùng cho Mở tìm kiếm.",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -45,6 +45,7 @@ GTK4 (gtk-rs) ─── keyra-linux ──► core.js (lúc đóng gói GNOME)
 | Enter mở nhầm | launcher/input.rs → actions.rs | search/workers.rs → app_window.rs hoặc documents.rs |
 | Không thấy ứng dụng hay mất lịch sử | search/catalog.rs | search/storage.rs |
 | Thiếu nhãn / bấm sai | hints.rs → automation.rs | automation/scanner.rs → visibility.rs |
+| Đổi phím không có tác dụng (Ubuntu) | keyra-linux/launcher/keys.rs → settings.rs (GSettings, cú pháp accelerator) | linux/gnome/extension.js `_rebind`, keys.js |
 | Đổi phím không có tác dụng | keyra-core/keys.rs → keyra-windows/bindings.rs | keyboard.rs (bảng phím và chế độ ghi), launcher/settings.rs, lib.rs (đăng ký lại hotkey) |
 | Mất chữ đầu | keyboard.rs → drag.rs | automation/selection.rs cho liên kết và dò terminal |
 | Cuộn sai vùng | scroll.rs | scroll/discovery.rs → delivery.rs |

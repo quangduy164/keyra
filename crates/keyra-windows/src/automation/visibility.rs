@@ -175,6 +175,16 @@ pub(super) fn still_on_target(original: RECT, current: RECT, (x, y): (i32, i32))
 }
 
 pub(super) fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<bool> {
+    // Stage names only: never the control's name, text or location.
+    match attempt(api, view, t) {
+        Ok(None) => return Ok(true),
+        Ok(Some(reason)) => tracing::warn!(reason, "hint click refused"),
+        Err(e) => tracing::warn!(hresult = e.code().0, "hint click failed"),
+    }
+    Ok(false)
+}
+
+fn attempt(api: &IUIAutomation, view: View, t: &Target) -> Result<Option<&'static str>> {
     let hwnd = view.window as _;
     let (x, y) = t.point;
     unsafe {
@@ -190,29 +200,50 @@ pub(super) fn activate(api: &IUIAutomation, view: View, t: &Target) -> Result<bo
                     && !t.element.CurrentIsOffscreen()?.as_bool(),
             )
         };
-        if !available()? || !window_matches() || SetCursorPos(x, y) == 0 {
-            return Ok(false);
+        if !available()? {
+            return Ok(Some("moved before hover"));
         }
-        // Let hover settle before asking the provider which control is on top.
-        std::thread::sleep(std::time::Duration::from_millis(32));
         if !window_matches() {
-            return Ok(false);
+            return Ok(Some("window changed before hover"));
         }
-        // A dedicated child HWND is a direct hit even if the accessibility
-        // provider cannot resolve the point. Shared host windows are not.
-        let under = WindowFromPoint(POINT { x, y });
-        let native = under != hwnd
-            && !under.is_null()
-            && scroll::bounds(under as usize) == Some(t.rect)
-            && t.element
-                .CurrentNativeWindowHandle()
-                .is_ok_and(|h| h.0 == under);
-        if !native && !hit_matches(api, t)? {
-            return Ok(false);
+        if SetCursorPos(x, y) == 0 {
+            return Ok(Some("cursor"));
         }
-        Ok(available()?
-            && window_matches()
-            && WindowFromPoint(POINT { x, y }) == under
-            && click(x, y))
+        // Hover can reveal buttons, start a transition or briefly make the
+        // provider report a stale element. Give it time to settle and check
+        // again; every attempt applies the same rules and none of them clicks.
+        let mut reason = "covered";
+        let mut under = std::ptr::null_mut();
+        let mut verified = false;
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(32));
+            if !window_matches() {
+                return Ok(Some("window changed after hover"));
+            }
+            // A dedicated child HWND is a direct hit even if the accessibility
+            // provider cannot resolve the point. Shared host windows are not.
+            under = WindowFromPoint(POINT { x, y });
+            let native = under != hwnd
+                && !under.is_null()
+                && scroll::bounds(under as usize) == Some(t.rect)
+                && t.element
+                    .CurrentNativeWindowHandle()
+                    .is_ok_and(|h| h.0 == under);
+            if !native && !hit_matches(api, t).unwrap_or(false) {
+                reason = "covered";
+            } else if !available().unwrap_or(false) {
+                reason = "moved after hover";
+            } else {
+                verified = true;
+                break;
+            }
+        }
+        if !verified {
+            return Ok(Some(reason));
+        }
+        if !window_matches() || WindowFromPoint(POINT { x, y }) != under {
+            return Ok(Some("window changed before click"));
+        }
+        Ok((!click(x, y)).then_some("pointer moved"))
     }
 }

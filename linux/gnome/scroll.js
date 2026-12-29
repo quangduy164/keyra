@@ -85,14 +85,11 @@ export class Wheel {
         this.held = held;
         Main.uiGroup.add_child(held);
         let started = false;
-        held.connect('key-release-event', (_widget, e) => {
-            const k = e.get_key_symbol();
-            if (k === Clutter.KEY_Up || k === Clutter.KEY_Down ||
-                k === Clutter.KEY_ISO_Level5_Shift) {
-                if (!started)
-                    step();
-                this.stop();
-            }
+        // The scroll keys are configurable; any release ends this hold.
+        held.connect('key-release-event', () => {
+            if (!started)
+                step();
+            this.stop();
             return Clutter.EVENT_STOP;
         });
         held.connect('key-press-event', () => {

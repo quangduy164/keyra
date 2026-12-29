@@ -41,5 +41,46 @@ fn launcher_files_and_focus() {
     assert_eq!(ui.rendered.get(), 40);
     assert!(ui.key(Key::Up, ModifierType::empty()));
     assert_eq!(ui.selected(), 84);
+
+    // Shortcut screen without a GSettings store: validation only.
+    use keyra_core::keys::Slot;
+    ui.switch();
+    ui.show_keys(true);
+    assert!(!ui.manage.get() && !WidgetExt::is_visible(&ui.entry) && ui.rows.borrow().is_empty());
+    assert!(ui.key(Key::Down, ModifierType::empty()));
+    assert!(ui.key(Key::Return, ModifierType::empty()));
+    assert!(ui.recording.get());
+    // Hints may not take the toggle key, and Caps itself is ignored.
+    assert!(ui.key(Key::ISO_Level5_Shift, ModifierType::empty()));
+    assert!(ui.key(Key::h, ModifierType::empty()));
+    assert!(ui.recording.get());
+    assert_eq!(ui.label(Slot::Hints), "Caps + F");
+    assert!(ui.key(Key::g, ModifierType::CONTROL_MASK));
+    assert!(ui.recording.get());
+    assert!(ui.key(Key::g, ModifierType::empty()));
+    assert!(!ui.recording.get());
+    assert_eq!(ui.label(Slot::Hints), "Caps + G");
+    ui.record(Some(0));
+    assert!(ui.key(Key::k, ModifierType::empty()));
+    assert_eq!(ui.label(Slot::Launcher), "Super + Space");
+    assert!(ui.key(Key::K, ModifierType::CONTROL_MASK | ModifierType::ALT_MASK));
+    assert_eq!(ui.label(Slot::Launcher), "Ctrl + Alt + K");
+    ui.record(Some(1));
+    assert!(ui.key(Key::BackSpace, ModifierType::empty()));
+    assert_eq!(ui.label(Slot::Hints), "Caps + F");
+    ui.reset_keys(true);
+    assert_eq!(ui.label(Slot::Launcher), "Super + Space");
+    assert!(ui.key(Key::Escape, ModifierType::empty()));
+    assert!(!ui.keys.get() && WidgetExt::is_visible(&ui.entry));
+    // A composed word searches before the input method commits it.
+    ui.entry.set_text("");
+    ui.preedit.replace("row1".into());
+    ui.typed();
+    let composed = ui.rows.borrow().len();
+    assert!((11..85).contains(&composed));
+    assert_eq!(ui.rows.borrow()[0].name, "row1.txt");
+    ui.preedit.replace(String::new());
+    ui.entry.set_text("row1");
+    assert_eq!(ui.rows.borrow().len(), composed);
     ui.window.close();
 }
